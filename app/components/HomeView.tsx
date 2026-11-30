@@ -13,7 +13,12 @@ import type { Session } from "./History";
 import DepartmentCard from "./DepartmentCard";
 import Jumper from "./Jumper";
 import { BanCountdown } from "./BanNotice";
-import { GOAL_WEEKS, fmtGoalRange, goalRangeOfTime } from "./goal";
+import {
+  GOAL_WEEKS,
+  fmtGoalRange,
+  goalRangeOfTime,
+  pointsEnabledOfTime,
+} from "./goal";
 
 /* ------------------------------------------------------------------ */
 /* หน้าหลัก (แท็บ "หน้าหลัก")                                            */
@@ -156,7 +161,14 @@ function CountUp({ value, ms = 700 }: { value: number; ms?: number }) {
 
 // ป้ายประกาศกติกาการเล่น: สไตล์เดียวกับป๊อปอัพ รูปเต็มการ์ด ข้อความอยู่ในรูป พื้นไล่สีเขียวเข้ม→อ่อน
 // currentFrom = วันเริ่มของสัปดาห์ปัจจุบัน (ใช้ไฮไลต์แถว) null ถ้าวันนี้อยู่นอกตาราง
-function RulesBoard({ currentFrom }: { currentFrom: string | null }) {
+// pointsOn = วันนี้ยังแจก point อยู่หรือไม่ (หลังสิ้นสุดช่วงแจก point เปลี่ยนข้อความหัวป้าย)
+function RulesBoard({
+  currentFrom,
+  pointsOn,
+}: {
+  currentFrom: string | null;
+  pointsOn: boolean;
+}) {
   const [imgOk, setImgOk] = useState(true);
   return (
     <section className="relative flex min-h-0 flex-col justify-end overflow-hidden rounded-[32px] lg:min-h-[560px] bg-gradient-to-t from-[#1B2A21] to-[#8FB54A] text-white shadow-lg">
@@ -180,17 +192,25 @@ function RulesBoard({ currentFrom }: { currentFrom: string | null }) {
             <Icon d={ICONS.star} size={12} fill />
             กติกาการเล่น
           </span>
-          <h2 className="mt-3 text-[28px] font-bold leading-tight tracking-tight drop-shadow-sm">
-            {POINT_QUOTA} คนแรกของทุกวัน รับ{" "}
-            <span className="inline-flex items-center gap-1.5 align-middle text-[#C9F25B]">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#C9F25B] text-[#1B2A21]">
-                <Icon d={ICONS.star} size={18} fill />
+          {pointsOn ? (
+            <h2 className="mt-3 text-[28px] font-bold leading-tight tracking-tight drop-shadow-sm">
+              {POINT_QUOTA} คนแรกของทุกวัน รับ{" "}
+              <span className="inline-flex items-center gap-1.5 align-middle text-[#C9F25B]">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#C9F25B] text-[#1B2A21]">
+                  <Icon d={ICONS.star} size={18} fill />
+                </span>
+                {POINT_REWARD} point!
               </span>
-              {POINT_REWARD} point!
-            </span>
-          </h2>
+            </h2>
+          ) : (
+            <h2 className="mt-3 text-[28px] font-bold leading-tight tracking-tight drop-shadow-sm">
+              โดดให้ถึงเป้าทุกวัน{" "}
+              <span className="text-[#C9F25B]">สะสมคะแนนแรงค์กิ้ง</span>
+            </h2>
+          )}
           <p className="mt-2 text-[14px] leading-6 text-white/85">
             ทำเป้าหมายรายวันให้สำเร็จ เซ็ตใหม่ทุก 6 โมงเช้า เวลาไทย
+            {pointsOn ? " · แจก point ถึง 14 ธ.ค." : " · สิ้นสุดการแจก point แล้ว"}
           </p>
         </div>
 
@@ -303,6 +323,8 @@ export default function Home({
   const weekLine = range
     ? `${weekNo ? `สัปดาห์ที่ ${weekNo} · ` : ""}${fmtGoalRange(range.from, range.to)}`
     : null;
+  // วันนี้ยังแจก point อยู่หรือไม่ (ก่อนโหลดเวลาเสร็จ ถือว่ายังแจก)
+  const pointsOn = now0 ? pointsEnabledOfTime(now0) : true;
 
   return (
     <>
@@ -463,7 +485,7 @@ export default function Home({
         </div>
 
         <div className="pj-stagger space-y-4">
-          <RulesBoard currentFrom={range?.from ?? null} />
+          <RulesBoard currentFrom={range?.from ?? null} pointsOn={pointsOn} />
 
           <section>
             <div className="mb-2 flex items-center justify-between px-1">

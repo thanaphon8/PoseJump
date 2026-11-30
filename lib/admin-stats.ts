@@ -9,7 +9,12 @@ import {
   getBranch,
 } from "../app/components/branches";
 import { getCompany, getDepartment } from "../app/components/departments";
-import { DEFAULT_DAILY_GOAL, goalOfDate } from "../app/components/goal";
+import {
+  DEFAULT_DAILY_GOAL,
+  gameDayKey,
+  goalOfDate,
+  pointsEnabledOfDate,
+} from "../app/components/goal";
 import {
   bansOfDay,
   idVariants,
@@ -28,6 +33,7 @@ export const DAY_MS = 864e5;
 const TZ_MS = 7 * 3600e3;
 
 // กติกา: 100 คนแรกที่ถึงเป้ารายวัน ได้ 50 point
+// แจก point ถึงวันเกมสุดท้ายที่ goal.ts กำหนด (POINTS_LAST_DAY) หลังจากนั้นไม่แจก
 export const POINT_QUOTA = 100;
 export const POINT_REWARD = 50;
 // เป้ารายวันเปลี่ยนตามสัปดาห์ ดู app/components/goal.ts (goalOfDate)
@@ -178,6 +184,8 @@ function buildDay(rows: Row[], userMap: Map<string, Row>): DayEntry[] {
 
   // เป้าของวันนี้ (ทุกแถวใน rows อยู่วันไทยเดียวกัน)
   const goal = goalOfDate(ymdOf(Number(rows[0].ts)));
+  // วันนี้ยังแจก point หรือไม่ (ใช้วันเกม ให้ตรงกับเซิร์ฟเวอร์ที่ให้ point)
+  const pointsOn = pointsEnabledOfDate(gameDayKey(Number(rows[0].ts)));
 
   const acc = new Map<
     string,
@@ -213,7 +221,10 @@ function buildDay(rows: Row[], userMap: Map<string, Row>): DayEntry[] {
         rounds: a.rounds,
         goal,
         goalRank,
-        points: goalRank !== null && goalRank <= POINT_QUOTA ? POINT_REWARD : 0,
+        points:
+          pointsOn && goalRank !== null && goalRank <= POINT_QUOTA
+            ? POINT_REWARD
+            : 0,
         avatarUrl: avatarOf(u),
         org: orgFromUser(u),
       };

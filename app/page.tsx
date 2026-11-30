@@ -22,6 +22,7 @@ import {
   fmtGoalRange,
   gameDayStart,
   gameDayKey,
+  pointsEnabledOfTime,
 } from "./components/goal";
 import type { Tab } from "./components/Navbar";
 import type { Session } from "./components/History";
@@ -381,20 +382,28 @@ function Confetti({
   );
 }
 
+// หน้าแสดงความยินดีเมื่อถึงเป้า
+// score === null: ช่วงแจก point (ได้ +gain point)
+// score เป็นตัวเลข: หลังหมดช่วงแจก point แสดงคำชมพร้อมยอดที่ทำได้วันนี้แทน
 function RewardModal({
   name,
   gain,
   total,
+  score,
   onClose,
 }: {
   name: string;
   gain: number;
   total: number;
+  score: number | null;
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const noPoint = score !== null;
   // ข้อความแชร์ใช้ชื่อเต็ม
-  const text = `ฉันเป็น ${POINT_QUOTA} คนแรกที่โดดถึงเป้าวันนี้ ได้ +${gain} point จาก ${APP_NAME}! มาโดดเชือกด้วยกันนะ`;
+  const text = noPoint
+    ? `ฉันโดดถึงเป้าวันนี้ ทำได้ ${fmtNum(score)} ครั้ง จาก ${APP_NAME}! มาโดดเชือกด้วยกันนะ`
+    : `ฉันเป็น ${POINT_QUOTA} คนแรกที่โดดถึงเป้าวันนี้ ได้ +${gain} point จาก ${APP_NAME}! มาโดดเชือกด้วยกันนะ`;
 
   const share = async () => {
     const url = window.location.origin;
@@ -444,21 +453,42 @@ function RewardModal({
         <h2 className="mt-4 text-[26px] font-bold leading-tight">
           สุดยอด {name}!
         </h2>
-        <p className="mt-1 text-[14px] text-[#6B7A6E]">
-          คุณคือ 1 ใน {POINT_QUOTA} คนแรกที่โดดถึงเป้าวันนี้ รับ point ไปเลย
-        </p>
-        <div className="mt-4 rounded-3xl bg-[#1B2A21] py-4 text-white">
-          <div className="text-[56px] font-semibold leading-none tabular-nums tracking-tight text-[#C9F25B]">
-            +<CountUp value={gain} />
-          </div>
-          <div className="mt-1 text-[14px] text-white/70">point</div>
-          <div className="mt-2 text-[12px] text-white/50">
-            point สะสมทั้งหมด {fmtNum(total)}
-          </div>
-        </div>
-        <p className="mt-4 text-[13px] text-[#4B5E3A]">
-          แคปหน้าจอนี้ไปอวดเพื่อน แล้วชวนมาโดดเชือกด้วยกัน
-        </p>
+        {noPoint ? (
+          <>
+            <p className="mt-1 text-[14px] text-[#6B7A6E]">
+              คุณโดดถึงเป้าวันนี้แล้ว เก่งมาก!
+            </p>
+            <div className="mt-4 rounded-3xl bg-[#1B2A21] py-4 text-white">
+              <div className="text-[56px] font-semibold leading-none tabular-nums tracking-tight text-[#C9F25B]">
+                <CountUp value={score} />
+              </div>
+              <div className="mt-1 text-[14px] text-white/70">
+                ครั้ง · ยอดที่ทำได้วันนี้
+              </div>
+            </div>
+            <p className="mt-4 text-[13px] text-[#4B5E3A]">
+              แคปหน้าจอนี้ไปอวดเพื่อน แล้วชวนมาโดดเชือกด้วยกัน
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="mt-1 text-[14px] text-[#6B7A6E]">
+              คุณคือ 1 ใน {POINT_QUOTA} คนแรกที่โดดถึงเป้าวันนี้ รับ point ไปเลย
+            </p>
+            <div className="mt-4 rounded-3xl bg-[#1B2A21] py-4 text-white">
+              <div className="text-[56px] font-semibold leading-none tabular-nums tracking-tight text-[#C9F25B]">
+                +<CountUp value={gain} />
+              </div>
+              <div className="mt-1 text-[14px] text-white/70">point</div>
+              <div className="mt-2 text-[12px] text-white/50">
+                point สะสมทั้งหมด {fmtNum(total)}
+              </div>
+            </div>
+            <p className="mt-4 text-[13px] text-[#4B5E3A]">
+              แคปหน้าจอนี้ไปอวดเพื่อน แล้วชวนมาโดดเชือกด้วยกัน
+            </p>
+          </>
+        )}
         <button
           onClick={share}
           className="pj-glow mt-4 flex h-14 w-full items-center justify-center gap-2 rounded-full bg-[#C9F25B] text-[17px] font-semibold transition-all active:scale-[0.98] active:bg-[#B8E348]"
@@ -591,9 +621,12 @@ export default function Home() {
     : null;
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
-  const [reward, setReward] = useState<{ gain: number; total: number } | null>(
-    null
-  );
+  // score = null: ได้ point (หน้า +point) / score เป็นตัวเลข: หมดช่วงแจก point แสดงยอดวันนี้แทน
+  const [reward, setReward] = useState<{
+    gain: number;
+    total: number;
+    score: number | null;
+  } | null>(null);
   const [shots, setShots] = useState<DayShots>(EMPTY_SHOTS);
   const [dayMode, setDayMode] = useState(false);
   const [facing, setFacing] = useState<"user" | "environment">("user");
@@ -940,6 +973,17 @@ export default function Home() {
         mode: settingsRef.current.mode,
         kcal: Math.round(result.total * KCAL_PER_JUMP),
       };
+      // ยอดของวันนี้ก่อนรอบนี้ / หลังรอบนี้ และเป้าของวันนี้
+      // ใช้ตัดสินว่ารอบนี้เป็นรอบที่ข้ามเป้าครั้งแรกของวันหรือไม่ (ช่วงที่ไม่แจก point)
+      const dk = dayKey(ts);
+      const dayBase = prev.reduce(
+        (a, x) => (dayKey(x.ts) === dk ? a + x.total : a),
+        0
+      );
+      const dayScore = dayBase + result.total;
+      const goalNow = goalOfTime(ts);
+      const crossedGoal = dayBase < goalNow && dayScore >= goalNow;
+      const noPointDay = !pointsEnabledOfTime(ts);
       setNow0(ts);
       const loggedIn = !!userRef.current;
       setHistory((p) => {
@@ -983,7 +1027,12 @@ export default function Home() {
             }
             const pts = d?.points;
             if (typeof pts === "number") {
-              if (pts > before) setReward({ gain: POINT_REWARD, total: pts });
+              if (pts > before) {
+                setReward({ gain: POINT_REWARD, total: pts, score: null });
+              } else if (noPointDay && crossedGoal) {
+                // หมดช่วงแจก point: ครั้งแรกที่ถึงเป้าของวัน ชมพร้อมยอดที่ทำได้วันนี้
+                setReward({ gain: 0, total: pts, score: dayScore });
+              }
               setUser((u) => (u ? { ...u, points: pts } : u));
             }
           })
@@ -1450,6 +1499,7 @@ export default function Home() {
           name={user?.name ?? ""}
           gain={reward.gain}
           total={reward.total}
+          score={reward.score}
           onClose={() => setReward(null)}
         />
       )}
