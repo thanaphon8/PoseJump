@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 // วางข้าง UserDayModal.tsx (app/components/UserMonthModal.tsx)
 // หน้าต่างแสดงผลรายเดือนของผู้เล่นหนึ่งคน: สังกัด + ปฏิทินวันที่ถึงเป้า
 // ข้อมูลมาจาก GET /api/admin/user-month?userId=...&month=YYYY-MM
+// กดวันไหนก็ได้ที่ไม่ใช่วันอนาคต (รวมวันที่ไม่ได้โดด) เพื่อเปิด UserDayModal แก้ไขผล/รูปของวันนั้น
 
 type OrgInfo = {
   company: string | null;
@@ -70,6 +71,9 @@ const fmtLong = (ymd: string) =>
 // เดือนปัจจุบันตามเวลาไทย (YYYY-MM) และเลื่อนเดือนทีละ n
 const nowMonth = () =>
   new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 7);
+// วันนี้ตามเวลาไทย (YYYY-MM-DD)
+const nowYmd = () =>
+  new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 const shiftYm = (ym: string, n: number) => {
   const [y, m] = ym.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
@@ -127,18 +131,22 @@ export default function UserMonthModal({
   onClose,
   onLocked,
   onPickDay,
+  refreshKey = 0,
 }: {
   userId: string;
   month: string; // YYYY-MM
   avatarUrl?: string | null;
   onClose: () => void;
   onLocked: () => void;
-  // กดวันในปฏิทิน -> เปิดผล + ภาพยืนยันของวันนั้น (UserDayModal)
+  // กดวันในปฏิทิน -> เปิดผล + ภาพยืนยันของวันนั้น (UserDayModal) แก้ไขได้ที่นั่น
   onPickDay?: (date: string) => void;
+  // เปลี่ยนค่านี้เพื่อให้โหลดข้อมูลเดือนใหม่ (หลัง admin แก้ผลของวัน)
+  refreshKey?: number;
 }) {
   // เดือนที่กำลังดู เริ่มจากเดือนที่หน้าหลักส่งมา แล้วเลือกเปลี่ยนเองได้
   const [month, setMonth] = useState(initialMonth);
   const maxMonth = nowMonth();
+  const today = nowYmd();
   const [data, setData] = useState<UserMonth | null>(null);
   const [state, setState] = useState<"loading" | "ok" | "error" | "empty">("loading");
   const [reloadKey, setReloadKey] = useState(0);
@@ -174,7 +182,7 @@ export default function UserMonthModal({
     return () => {
       cancelled = true;
     };
-  }, [userId, month, reloadKey]);
+  }, [userId, month, reloadKey, refreshKey]);
 
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -368,6 +376,9 @@ export default function UserMonthModal({
                 <h3 className="text-[15px] font-semibold">
                   วันที่ถึงเป้าใน{fmtMonth(month)}
                 </h3>
+                <p className="mt-0.5 text-[12px] text-[#6B7A6E]">
+                  กดที่วันเพื่อดูผล แก้ไขจำนวนครั้ง และอัปโหลดรูปของวันนั้น
+                </p>
                 <div className="mt-3 grid grid-cols-7 gap-1.5 text-center">
                   {DAY_NAMES.map((n) => (
                     <div key={n} className="text-[11px] font-medium text-[#6B7A6E]">
@@ -376,24 +387,30 @@ export default function UserMonthModal({
                   ))}
                   {cells.map((d, i) => {
                     if (d === null) return <div key={`b${i}`} />;
-                    const row = byDate.get(ymd(d));
+                    const date = ymd(d);
+                    const row = byDate.get(date);
+                    const future = date > today;
                     const cls = row?.reached
                       ? "bg-[#3F5E1F] font-semibold text-[#C9F25B]"
                       : row
                         ? "bg-[#EEF2E4] text-[#1B2A21]"
-                        : "text-[#A9B79A]";
+                        : future
+                          ? "text-[#A9B79A]"
+                          : "border border-[#C5CFB5] text-[#6B7A6E] enabled:hover:bg-[#EEF2E4]";
                     return (
                       <button
                         key={d}
                         type="button"
-                        disabled={!row || !onPickDay}
-                        onClick={() => row && onPickDay?.(row.date)}
+                        disabled={!onPickDay || future}
+                        onClick={() => onPickDay?.(date)}
                         title={
                           row
                             ? `${fmtNum(row.total)} / ${fmtNum(row.goal)} ครั้ง${
                                 row.points > 0 ? ` · +${row.points} point` : ""
                               }`
-                            : undefined
+                            : future
+                              ? undefined
+                              : "ไม่ได้โดด · กดเพื่อแก้ไข"
                         }
                         className={`flex aspect-square flex-col items-center justify-center rounded-full text-[13px] leading-none tabular-nums transition-transform enabled:active:scale-90 ${cls}`}
                       >

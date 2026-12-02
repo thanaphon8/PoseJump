@@ -677,6 +677,8 @@ export default function AdminPage() {
     month: string;
     avatarUrl?: string | null;
   } | null>(null);
+  // เพิ่มค่าเมื่อ admin แก้ผลของวันใน UserDayModal ให้ปฏิทินรายเดือนของผู้เล่นโหลดใหม่
+  const [monthVer, setMonthVer] = useState(0);
 
   // มุมมองแผนกในหน้ารายเดือนแสดงยอดสะสมตั้งแต่เริ่มกิจกรรมเสมอ
   // เลยบังคับดึงข้อมูล scope=all ไม่ขึ้นกับเดือนที่เลือก
@@ -1937,7 +1939,7 @@ export default function AdminPage() {
               วันที่ดีที่สุด = ยอดโดดสูงสุดในหนึ่งวัน ·{" "}
               {isAll ? "นับตั้งแต่รอบกระโดดแรกของระบบ " : "นับทั้งเดือน "}
               ตัดวันที่เที่ยงคืนเวลาไทย · point จากกติกา {POINT_QUOTA} คนแรกที่ถึงเป้ารายวัน ได้ {POINT_REWARD} point ·
-              กดที่แถวเพื่อดูสังกัดและวันที่ถึงเป้าของคนนั้น
+              กดที่แถวเพื่อดูสังกัดและวันที่ถึงเป้าของคนนั้น แล้วกดวันในปฏิทินเพื่อแก้ไขผลและรูปของวันนั้น
               {isAll ? " (แสดงเดือนปัจจุบัน)" : ""}
             </p>
               </>
@@ -1950,6 +1952,7 @@ export default function AdminPage() {
             userId={monthDetail.userId}
             month={monthDetail.month}
             avatarUrl={monthDetail.avatarUrl}
+            refreshKey={monthVer}
             onClose={() => setMonthDetail(null)}
             onLocked={() => {
               setMonthDetail(null);
@@ -1967,7 +1970,10 @@ export default function AdminPage() {
 
         {detail && (
           <UserDayModal
-            onChanged={load}
+            onChanged={() => {
+              load();
+              setMonthVer((v) => v + 1);
+            }}
             userId={detail.userId}
             date={detail.date}
             avatarUrl={detail.avatarUrl}

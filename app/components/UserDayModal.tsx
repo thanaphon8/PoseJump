@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 // วางข้างไฟล์หน้าแอดมิน (app/admin/UserDayModal.tsx)
 // หน้าต่างแสดงผลของผู้เล่นหนึ่งคนในหนึ่งวัน: ยอดโดดรวม และภาพยืนยัน 2 ภาพ
 // ข้อมูลมาจาก GET /api/admin/user-day?userId=...&date=YYYY-MM-DD
+// แก้ไขยอดโดด/point: PUT /api/admin/user-day  อัปโหลดรูปใหม่: POST /api/admin/user-day (FormData)
 // คอมพิวเตอร์ (lg ขึ้นไป): หน้าต่างกว้าง แบ่งซ้าย-ขวา ซ้ายสรุปยอด ขวาภาพใหญ่ กดภาพเพื่อขยาย
 // ในหน้าต่างขยาย: ลูกศรซ้าย/ขวาสลับภาพ Esc ปิด
 
@@ -34,6 +35,7 @@ type UserDay = {
   goal: number;
   goalRank: number | null;
   points: number;
+  awarded?: boolean;
   snapshots: { start: string | null; end: string | null };
   // แบนของวันนั้น หรือแบนที่ยังมีผลอยู่ (null = ไม่ถูกแบน)
   ban: {
@@ -45,6 +47,12 @@ type UserDay = {
     active: boolean;
   } | null;
 };
+
+type ShotKind = "first-of-day" | "near-goal";
+
+// ต้องตรงกับ POINT_REWARD ใน lib/admin-stats.ts
+const POINT_REWARD = 50;
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
 
 const fmtNum = (n: number) => n.toLocaleString("en-US");
 
@@ -132,11 +140,16 @@ function Shot({
   label,
   empty,
   onOpen,
+  onUpload,
+  uploading,
 }: {
   src: string | null;
   label: string;
   empty: string;
   onOpen: () => void;
+  // อัปโหลดรูปใหม่แทนรูปเดิม (ไม่ส่ง = ไม่แสดงปุ่ม)
+  onUpload?: (file: File) => void;
+  uploading?: boolean;
 }) {
   const [tries, setTries] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -227,7 +240,7 @@ function Shot({
         )}
        </div>
       </div>
-      <figcaption className="mt-2 flex shrink-0 items-center justify-center gap-3 text-[13px] font-medium text-[#1B2A21]">
+      <figcaption className="mt-2 flex shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1.5 text-[13px] font-medium text-[#1B2A21]">
         {label}
         {src && (
           <a
@@ -238,6 +251,26 @@ function Shot({
           >
             เปิดในแท็บใหม่
           </a>
+        )}
+        {onUpload && (
+          <label
+            className={`cursor-pointer rounded-full bg-[#1B2A21] px-3 py-1 text-[12px] font-semibold text-[#C9F25B] transition-transform active:scale-95 ${
+              uploading ? "pointer-events-none opacity-50" : ""
+            }`}
+          >
+            {uploading ? "กำลังอัปโหลด" : src ? "เปลี่ยนรูป" : "อัปโหลดรูป"}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              disabled={uploading}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) onUpload(f);
+              }}
+            />
+          </label>
         )}
       </figcaption>
     </figure>
@@ -276,7 +309,7 @@ export default function UserDayModal({
   onClose: () => void;
   // เซสชันผู้ดูแลหมดอายุ ให้หน้าหลักกลับไปหน้ากรอกรหัสผ่าน
   onLocked: () => void;
-  // เรียกหลังแบน/ปลดแบนสำเร็จ ให้หน้าหลักโหลดตารางใหม่
+  // เรียกหลังแบน/ปลดแบน/แก้ไขผลสำเร็จ ให้หน้าหลักโหลดตารางใหม่
   onChanged?: () => void;
 }) {
   const [data, setData] = useState<UserDay | null>(null);
@@ -293,6 +326,19 @@ export default function UserDayModal({
   const [banBusy, setBanBusy] = useState(false);
   const [banErr, setBanErr] = useState("");
   const isToday = date === todayYmdTh();
+
+  // ฟอร์มแก้ไขยอดโดดของวันนั้น
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTotal, setEditTotal] = useState("");
+  const [editAward, setEditAward] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editErr, setEditErr] = useState("");
+
+  // อัปโหลดรูปใหม่
+  const [uploading, setUploading] = useState<ShotKind | null>(null);
+  const [uploadErr, setUploadErr] = useState("");
+  // เปลี่ยนค่านี้เมื่ออัปโหลดสำเร็จ เพื่อให้เบราว์เซอร์ไม่ใช้รูปเก่าจากแคช (ชื่อไฟล์บน Drive เท่าเดิม)
+  const [bust, setBust] = useState(0);
 
   const callBan = async (init: RequestInit, url = "/api/admin/ban") => {
     if (banBusy) return;
@@ -366,14 +412,119 @@ export default function UserDayModal({
     };
   }, [userId, date, reloadKey, onLocked]);
 
+  // โหลดข้อมูลใหม่แล้ว ตั้งค่าเริ่มต้นของฟอร์มแก้ไขให้ตรงกับข้อมูลปัจจุบัน
+  useEffect(() => {
+    if (!data) return;
+    setEditTotal(String(data.total));
+    setEditAward(data.points > 0);
+  }, [data]);
+
+  const saveEdit = async () => {
+    if (editBusy || !data) return;
+    const n = Number(editTotal);
+    if (editTotal.trim() === "" || !Number.isInteger(n) || n < 0 || n > 100000) {
+      setEditErr("จำนวนครั้งต้องเป็นเลขจำนวนเต็ม 0 – 100,000");
+      return;
+    }
+    const reaches = n >= data.goal;
+    const msg = `ตั้งยอดโดดของ ${data.user.name} วันที่ ${fmtLong(date)} เป็น ${fmtNum(
+      n
+    )} ครั้ง?\nรอบเดิมของวันนั้นจะถูกแทนที่ด้วยยอดนี้${
+      reaches
+        ? editAward
+          ? ` และให้ ${POINT_REWARD} point`
+          : " (ไม่ให้ point)"
+        : " (ไม่ถึงเป้า ถ้าเคยได้ point จะถูกดึงคืน)"
+    }`;
+    if (!window.confirm(msg)) return;
+
+    setEditBusy(true);
+    setEditErr("");
+    try {
+      const r = await fetch("/api/admin/user-day", {
+        method: "PUT",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId,
+          date,
+          total: n,
+          award: reaches && editAward,
+        }),
+      });
+      if (r.status === 401 || r.status === 403) {
+        onLocked();
+        return;
+      }
+      if (!r.ok) {
+        const d = (await r.json().catch(() => ({}))) as { error?: string };
+        setEditErr(d.error ?? "บันทึกไม่สำเร็จ");
+        return;
+      }
+      setEditOpen(false);
+      setReloadKey((k) => k + 1);
+      onChanged?.();
+    } catch {
+      setEditErr("เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ");
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const uploadPhoto = async (kind: ShotKind, file: File) => {
+    if (uploading) return;
+    setUploadErr("");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setUploadErr("ไฟล์ต้องเป็นรูป JPG, PNG หรือ WebP");
+      return;
+    }
+    if (file.size > PHOTO_MAX_BYTES) {
+      setUploadErr("ขนาดไฟล์รูปภาพต้องไม่เกิน 5MB");
+      return;
+    }
+    setUploading(kind);
+    try {
+      const fd = new FormData();
+      fd.append("userId", userId);
+      fd.append("date", date);
+      fd.append("kind", kind);
+      fd.append("photo", file);
+      const r = await fetch("/api/admin/user-day", {
+        method: "POST",
+        cache: "no-store",
+        body: fd,
+      });
+      if (r.status === 401 || r.status === 403) {
+        onLocked();
+        return;
+      }
+      if (!r.ok) {
+        const d = (await r.json().catch(() => ({}))) as { error?: string };
+        setUploadErr(d.error ?? "อัปโหลดไม่สำเร็จ");
+        return;
+      }
+      setBust(Date.now());
+      setReloadKey((k) => k + 1);
+    } catch {
+      setUploadErr("เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ");
+    } finally {
+      setUploading(null);
+    }
+  };
+
+  const withBust = (s: string | null | undefined) =>
+    s && bust > 0 ? `${s}${s.includes("?") ? "&" : "?"}v=${bust}` : (s ?? null);
+
   const shots = [
     {
-      src: data?.snapshots.start ?? null,
+      kind: "first-of-day" as const,
+      src: withBust(data?.snapshots.start),
       label: "ภาพแรกของวัน",
       empty: "ไม่มีภาพ",
     },
     {
-      src: data?.snapshots.end ?? null,
+      kind: "near-goal" as const,
+      src: withBust(data?.snapshots.end),
       label: "ใกล้ถึงเป้าวันนี้",
       empty: "ยังไม่มีภาพ (ยอดยังไม่ถึง 90% ของเป้า)",
     },
@@ -429,6 +580,15 @@ export default function UserDayModal({
     ]);
   const cur = preview !== null ? shots[preview] : null;
 
+  // วันนี้ถูกแบน (คะแนนของวันนั้นถูกตัด) แก้ไขไม่ได้จนกว่าจะปลดแบน
+  const dayBanned = !!data?.ban && data.ban.day === date;
+  const editNum = Number(editTotal);
+  const editReaches =
+    !!data &&
+    editTotal.trim() !== "" &&
+    Number.isFinite(editNum) &&
+    editNum >= data.goal;
+
   const step = (dir: 1 | -1) => {
     if (preview === null || available.length < 2) return;
     const pos = available.indexOf(preview);
@@ -473,6 +633,17 @@ export default function UserDayModal({
               {fmtLong(date)}
             </div>
           </div>
+          {state === "ok" && data && !dayBanned && !editOpen && (
+            <button
+              onClick={() => {
+                setEditOpen(true);
+                setEditErr("");
+              }}
+              className="flex h-10 shrink-0 items-center rounded-full bg-[#E8F5C1] px-4 text-[14px] font-semibold text-[#3F5E1F] transition-transform hover:bg-[#DCEEA8] active:scale-95"
+            >
+              แก้ไข
+            </button>
+          )}
           {state === "ok" && data && !data.ban && isToday && !banOpen && (
             <button
               onClick={() => setBanOpen(true)}
@@ -489,6 +660,92 @@ export default function UserDayModal({
             ×
           </button>
         </div>
+
+        {/* แถบแก้ไขยอดโดดของวันนั้น */}
+        {state === "ok" && data && editOpen && !dayBanned && (
+          <div className="mx-5 mb-3 shrink-0 rounded-2xl bg-white p-4 lg:mx-7">
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,220px)_minmax(0,1fr)] sm:items-end">
+              <label className="block">
+                <span className="mb-1.5 block text-[13px] font-medium text-[#6B7A6E]">
+                  จำนวนครั้งรวมของวันนั้น
+                </span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={100000}
+                  step={1}
+                  value={editTotal}
+                  onChange={(e) => {
+                    setEditTotal(e.target.value);
+                    setEditErr("");
+                  }}
+                  className="h-11 w-full rounded-2xl bg-[#F3F6EC] px-4 text-[16px] tabular-nums outline-none ring-2 ring-transparent focus:ring-[#C9F25B]"
+                />
+              </label>
+              <p className="text-[12px] leading-relaxed text-[#6B7A6E]">
+                เป้าของวันนั้น {fmtNum(data.goal)} ครั้ง · รอบเดิมของวันนั้นจะถูกแทนที่ด้วยยอดนี้
+                ถ้ายอดถึงเป้า ปฏิทินของผู้เล่นจะขึ้นติ๊กเขียวในวันนั้น
+              </p>
+            </div>
+
+            {editReaches && (
+              <div className="mt-3">
+                <span className="mb-1.5 block text-[13px] font-medium text-[#6B7A6E]">
+                  point ของวันนั้น
+                </span>
+                <div className="grid max-w-sm grid-cols-2 rounded-full bg-[#E3EAD6] p-1">
+                  {(
+                    [
+                      [false, "ไม่ให้ point"],
+                      [true, `ให้ ${POINT_REWARD} point`],
+                    ] as const
+                  ).map(([v, label]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => setEditAward(v)}
+                      className={`h-9 rounded-full px-4 text-[14px] font-semibold transition-all duration-200 ${
+                        editAward === v
+                          ? "bg-white text-[#1B2A21] shadow-sm"
+                          : "text-[#6B7A6E]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {editErr && (
+              <p role="alert" className="mt-3 text-[13px] text-[#D92D20]">
+                {editErr}
+              </p>
+            )}
+
+            <div className="mt-3 flex gap-2">
+              <button
+                onClick={() => {
+                  setEditOpen(false);
+                  setEditErr("");
+                  setEditTotal(String(data.total));
+                  setEditAward(data.points > 0);
+                }}
+                className="h-10 flex-1 rounded-full bg-[#EEF2E4] text-[14px] font-semibold sm:flex-none sm:px-6"
+              >
+                ยกเลิก
+              </button>
+              <button
+                onClick={saveEdit}
+                disabled={editBusy || editTotal.trim() === ""}
+                className="h-10 flex-1 rounded-full bg-[#C9F25B] text-[14px] font-semibold text-[#1B2A21] transition-transform active:scale-95 disabled:opacity-40 sm:flex-none sm:px-6"
+              >
+                {editBusy ? "กำลังบันทึก" : "บันทึก"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* แถบแบน: อยู่ใต้หัวหน้าต่าง ไม่ทับข้อมูลผู้เล่น */}
         {state === "ok" && data && (data.ban || banOpen) && (
@@ -582,7 +839,7 @@ export default function UserDayModal({
 
           {state === "empty" && (
             <p className="rounded-3xl bg-white px-4 py-10 text-center text-[14px] text-[#6B7A6E]">
-              ไม่พบข้อมูลของผู้เล่นคนนี้ในวันที่เลือก
+              ไม่พบผู้เล่นคนนี้
             </p>
           )}
 
@@ -675,6 +932,11 @@ export default function UserDayModal({
                 <h3 className="shrink-0 text-[15px] font-semibold">
                   ภาพยืนยันการกระโดดวันนี้
                 </h3>
+                {uploadErr && (
+                  <p role="alert" className="mt-2 shrink-0 text-[13px] text-[#D92D20]">
+                    {uploadErr}
+                  </p>
+                )}
                 <div className="mt-3 grid grid-cols-2 gap-3 lg:min-h-0 lg:flex-1 lg:grid-rows-1 lg:gap-5">
                   {shots.map((s, i) => (
                     <Shot
@@ -683,6 +945,8 @@ export default function UserDayModal({
                       label={s.label}
                       empty={s.empty}
                       onOpen={() => setPreview(i)}
+                      onUpload={(f) => uploadPhoto(s.kind, f)}
+                      uploading={uploading === s.kind}
                     />
                   ))}
                 </div>
