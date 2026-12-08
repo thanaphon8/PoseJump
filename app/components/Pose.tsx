@@ -35,7 +35,7 @@ const LIME = "#C9F25B";
 
 type Phase = "loading" | "leveling" | "positioning" | "countdown" | "running";
 type Mode = "time" | "count";
-type EndReason = "time" | "count" | "manual";
+type EndReason = "time" | "count" | "manual" | "goal";
 
 type Summary = {
   total: number;
@@ -746,6 +746,8 @@ function PhoneExample() {
 function PoseSession(props: PoseProps) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [count, setCount] = useState(0);
+  // ยอดรวมวันนี้ก่อนเริ่มรอบนี้ (ใช้แสดงผล ยอดบนจอ = dayBase + count)
+  const [dayBase, setDayBase] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [bodyOk, setBodyOk] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -783,7 +785,6 @@ function PoseSession(props: PoseProps) {
   const handsOkRef = useRef(false);
   const settingsRef = useRef(props.settings);
   const P = useRef(props);
-  const lastWarnRef = useRef(-1);
   const phaseRef = useRef<Phase>("loading");
   const placementKeyRef = useRef("");
   const okSinceRef = useRef<number | null>(null);
@@ -809,7 +810,7 @@ function PoseSession(props: PoseProps) {
     settingsRef.current = props.settings;
   });
 
-  const { mode, seconds, target, facing } = props.settings;
+  const { dailyGoal, facing } = props.settings;
 
   useEffect(() => {
     const mq = window.matchMedia("(orientation: landscape)");
@@ -1135,7 +1136,9 @@ function PoseSession(props: PoseProps) {
           setCount(n);
           if (navigator.vibrate) navigator.vibrate(12);
           if (settingsRef.current.sound) {
-            if (n % 10 === 0) beep(audio.current, 1320, 0.15);
+            // เสียงเตือนทุก 10 ครั้ง นับตามยอดรวมวันนี้
+            if ((todayBaseRef.current + n) % 10 === 0)
+              beep(audio.current, 1320, 0.15);
             else beep(audio.current, 1000, 0.04);
           }
         }
@@ -1177,20 +1180,15 @@ function PoseSession(props: PoseProps) {
       ) {
         P.current.onShot("end", captureShot());
       }
-      if (s.mode === "time" && s.sound) {
-        const left = Math.ceil((s.seconds * 1000 - el) / 1000);
-        if (left >= 1 && left <= 3 && left !== lastWarnRef.current) {
-          lastWarnRef.current = left;
-          beep(audio.current, 700, 0.1);
-        }
-      }
-      if (s.mode === "time" && el >= s.seconds * 1000) {
-        finish("time", s.seconds * 1000);
-        return;
-      }
-      if (s.mode === "count" && jumpsRef.current.length >= s.target) {
+      // กระโดดต่อเนื่องไม่จำกัดจำนวนครั้งต่อรอบ จบอัตโนมัติเฉพาะตอนที่ยอดรวมวันนี้
+      // ถึงเป้าเป็นครั้งแรก (ยอดก่อนเริ่มรอบนี้ยังไม่ถึงเป้า)
+      // ถ้าถึงเป้าไปแล้ว ไม่ตัดจบ จนกว่าผู้ใช้จะกดหยุดเอง
+      if (
+        todayBaseRef.current < s.dailyGoal &&
+        todayBaseRef.current + jumpsRef.current.length >= s.dailyGoal
+      ) {
         const last = jumpsRef.current[jumpsRef.current.length - 1] ?? el;
-        finish("count", last);
+        finish("goal", last);
         return;
       }
     }
@@ -1255,8 +1253,9 @@ function PoseSession(props: PoseProps) {
     const gyroPromise = P.current.gyroPromise;
     const audio = P.current.audioRef;
 
-    // ยอดรวมวันนี้ก่อนรอบนี้ ใช้ตัดสินว่าเมื่อไรใกล้ถึงเป้าประจำวัน
+    // ยอดรวมวันนี้ก่อนรอบนี้ ใช้ตัดสินว่าเมื่อไรถึงเป้าประจำวัน และแสดงเป็นยอดเริ่มต้นบนจอ
     todayBaseRef.current = P.current.getTodayBase();
+    setDayBase(todayBaseRef.current);
 
     // โหลดโมเดลเบื้องหลังตั้งแต่ต้น ระหว่างผู้ใช้ตั้งมือถือ เน็ตช้าจะได้ไม่ต้องรอซ้ำ
     const modelPromise = loadLandmarker();
@@ -1419,7 +1418,6 @@ function PoseSession(props: PoseProps) {
       jumpsRef.current = [];
       startRef.current = performance.now();
       lastTickRef.current = -1;
-      lastWarnRef.current = -1;
       // วันเกมของรอบนี้สิ้นสุดตอน 06:00 น. ถัดไป ถ้ารอบยังไม่จบตอนนั้น = โมฆะ
       dayEndRef.current = gameDayStart(Date.now()) + 864e5;
       runningRef.current = true;
@@ -1457,20 +1455,15 @@ function PoseSession(props: PoseProps) {
 
   /* ------------------------------- หน้ากล้อง --------------------------- */
 
-  const remaining = Math.max(0, seconds * 1000 - elapsed);
-  const timerText =
-    mode === "time"
-      ? formatTime(Math.ceil(remaining / 1000) * 1000)
-      : formatTime(elapsed);
+  // ยอดรวมวันนี้ = ยอดก่อนเริ่มรอบ + ยอดรอบนี้ (นับต่อจากที่ทำไว้)
+  const dayTotal = dayBase + count;
+  const reachedGoal = dayTotal >= dailyGoal;
+  const timerText = formatTime(elapsed);
   const livePerMin =
     elapsed > 5000 ? Math.round((count / elapsed) * 60000) : 0;
 
   const progress =
-    phase !== "running"
-      ? 0
-      : mode === "time"
-        ? Math.min(1, elapsed / (seconds * 1000))
-        : Math.min(1, count / target);
+    phase !== "running" ? 0 : Math.min(1, dayTotal / Math.max(1, dailyGoal));
 
   const glass = "bg-black/45 backdrop-blur-xl";
   const isPrep = phase === "positioning" || phase === "countdown";
@@ -1535,26 +1528,24 @@ function PoseSession(props: PoseProps) {
                 color={LIME}
               >
                 <span
-                  key={count}
+                  key={dayTotal}
                   className={`text-[38px] font-semibold leading-none tabular-nums ${
                     count > 0 ? "pj-pop" : ""
                   }`}
                 >
-                  {count}
+                  {dayTotal}
                 </span>
               </Ring>
               <div className="min-w-0 flex-1">
                 <p className="text-[13px] text-white/70">
-                  {mode === "count" ? `จาก ${target} ครั้ง` : "จำนวนครั้ง"}
+                  {`ยอดรวมวันนี้ จาก ${dailyGoal} ครั้ง`}
                 </p>
                 <div className="mt-1 grid grid-cols-2 gap-3">
                   <div>
                     <div className="text-[22px] font-semibold tabular-nums">
                       {timerText}
                     </div>
-                    <div className="text-[11px] text-white/60">
-                      {mode === "time" ? "เหลือ" : "เวลา"}
-                    </div>
+                    <div className="text-[11px] text-white/60">เวลา</div>
                   </div>
                   <div>
                     <div className="text-[22px] font-semibold tabular-nums">
@@ -1757,14 +1748,14 @@ function PoseSession(props: PoseProps) {
           </button>
         )}
 
-        {/* ปุ่มจบ (มือถือ) */}
+        {/* ปุ่มพัก/จบ (มือถือ) */}
         {phase === "running" && (
           <div className="pj-in absolute inset-x-0 bottom-0 flex justify-center px-5 pb-[max(1rem,env(safe-area-inset-bottom))] lg:hidden">
             <button
               onClick={stopEarly}
               className="h-12 w-full max-w-xs rounded-full bg-white/90 text-[16px] font-semibold text-[#1B2A21] backdrop-blur transition-transform active:scale-[0.98]"
             >
-              จบการกระโดด
+              {reachedGoal ? "จบการกระโดด" : "พักก่อน"}
             </button>
           </div>
         )}
@@ -1832,17 +1823,17 @@ function PoseSession(props: PoseProps) {
                   track="rgba(255,255,255,0.12)"
                   color={LIME}
                 >
-                  <span className="text-[13px] text-white/60">จำนวนครั้ง</span>
+                  <span className="text-[13px] text-white/60">ยอดรวมวันนี้</span>
                   <span
-                    key={count}
+                    key={dayTotal}
                     className={`text-[84px] font-semibold leading-none tabular-nums tracking-tight ${
                       count > 0 ? "pj-pop" : ""
                     }`}
                   >
-                    {count}
+                    {dayTotal}
                   </span>
                   <span className="mt-1 text-[13px] text-white/60">
-                    {mode === "count" ? `/ ${target} ครั้ง` : "ครั้ง"}
+                    {`/ ${dailyGoal} ครั้ง`}
                   </span>
                   <span className="mt-2 rounded-full bg-white/10 px-3 py-0.5 text-[12px] font-semibold text-[#C9F25B]">
                     {Math.round(progress * 100)}%
@@ -1854,9 +1845,7 @@ function PoseSession(props: PoseProps) {
                   <div className="text-[28px] font-semibold tabular-nums">
                     {timerText}
                   </div>
-                  <div className="text-[12px] text-[#6B7A6E]">
-                    {mode === "time" ? "เวลาที่เหลือ" : "เวลาที่ใช้"}
-                  </div>
+                  <div className="text-[12px] text-[#6B7A6E]">เวลาที่ใช้</div>
                 </div>
                 <div className="rounded-2xl bg-white p-4 text-center">
                   <div className="text-[28px] font-semibold tabular-nums">
@@ -1869,7 +1858,7 @@ function PoseSession(props: PoseProps) {
                 onClick={stopEarly}
                 className="mt-auto h-14 w-full rounded-full bg-white text-[17px] font-semibold transition-all active:scale-[0.98]"
               >
-                จบการกระโดด
+                {reachedGoal ? "จบการกระโดด" : "พักก่อน"}
               </button>
             </>
           )}

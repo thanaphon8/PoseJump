@@ -64,7 +64,7 @@ const LIME = "#C9F25B";
 
 type Phase = "setup" | "session" | "summary";
 type Mode = "time" | "count";
-type EndReason = "time" | "count" | "manual";
+type EndReason = "time" | "count" | "manual" | "goal";
 
 type Summary = {
   total: number;
@@ -961,8 +961,20 @@ export default function Home() {
       prev.length > 0 &&
       result.total > Math.max(...prev.map((s) => s.total));
 
+    // ยอดของวันนี้ก่อนรอบนี้ / หลังรอบนี้ และเป้าของวันนี้
+    // ใช้ตัดสินว่ารอบนี้เป็นรอบที่ข้ามเป้าครั้งแรกของวันหรือไม่ (ช่วงที่ไม่แจก point)
+    // และตัดสินว่าจะแสดงหน้าสรุปหรือไม่ (ยังไม่ถึงเป้า = บันทึกแล้วกลับหน้าหลัก)
+    const ts = Date.now();
+    const dk = dayKey(ts);
+    const dayBase = prev.reduce(
+      (a, x) => (dayKey(x.ts) === dk ? a + x.total : a),
+      0
+    );
+    const dayScore = dayBase + result.total;
+    const goalNow = goalOfTime(ts);
+    const belowGoal = dayScore < goalNow;
+
     if (result.total > 0) {
-      const ts = Date.now();
       const entry: Session = {
         id: ts,
         ts,
@@ -973,15 +985,6 @@ export default function Home() {
         mode: settingsRef.current.mode,
         kcal: Math.round(result.total * KCAL_PER_JUMP),
       };
-      // ยอดของวันนี้ก่อนรอบนี้ / หลังรอบนี้ และเป้าของวันนี้
-      // ใช้ตัดสินว่ารอบนี้เป็นรอบที่ข้ามเป้าครั้งแรกของวันหรือไม่ (ช่วงที่ไม่แจก point)
-      const dk = dayKey(ts);
-      const dayBase = prev.reduce(
-        (a, x) => (dayKey(x.ts) === dk ? a + x.total : a),
-        0
-      );
-      const dayScore = dayBase + result.total;
-      const goalNow = goalOfTime(ts);
       const crossedGoal = dayBase < goalNow && dayScore >= goalNow;
       const noPointDay = !pointsEnabledOfTime(ts);
       setNow0(ts);
@@ -1040,6 +1043,14 @@ export default function Home() {
       }
     }
 
+    // ยังไม่ถึงเป้าของวัน: บันทึกคะแนนแล้วกลับหน้าหลัก ไม่แสดงหน้าสรุป
+    if (belowGoal) {
+      setTab("home");
+      setPhase("setup");
+      return;
+    }
+
+    // ถึงเป้าแล้ว: แสดงหน้าสรุปทุกครั้ง
     setSummary(result);
     setPhase("summary");
   }, []);
@@ -1305,11 +1316,13 @@ export default function Home() {
           year: "numeric",
         }
       )} · ${todayList.length} รอบ`
-    : summary.reason === "time"
-      ? "ครบเวลา"
-      : summary.reason === "count"
-        ? "ครบจำนวนครั้ง"
-        : "หยุดเอง";
+    : summary.reason === "goal"
+      ? "ถึงเป้าวันนี้"
+      : summary.reason === "time"
+        ? "ครบเวลา"
+        : summary.reason === "count"
+          ? "ครบจำนวนครั้ง"
+          : "หยุดเอง";
   const kcal = dayMode ? todayKcal : Math.round(summary.total * KCAL_PER_JUMP);
   const bars = summary.buckets.map((n, i) => ({
     label: dayMode ? `${i + 1}` : `${i * 10}`,
