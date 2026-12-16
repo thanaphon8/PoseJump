@@ -210,7 +210,7 @@ function RulesBoard({
           )}
           <p className="mt-2 text-[14px] leading-6 text-white/85">
             ทำเป้าหมายรายวันให้สำเร็จ เซ็ตใหม่ทุก 6 โมงเช้า เวลาไทย
-            {pointsOn ? " · แจก point ถึง 14 ธ.ค." : " · สิ้นสุดการแจก point แล้ว"}
+            {pointsOn ? " · แจก point ถึง 20 ธ.ค." : " · สิ้นสุดการแจก point แล้ว"}
           </p>
         </div>
 

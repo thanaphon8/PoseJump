@@ -28,6 +28,9 @@ import { addUserPoints } from "@/lib/points";
 //   admin ตั้งยอดโดดรวมของวันนั้นใหม่ (แทนที่รอบเดิมของวันนั้นด้วยรอบเดียว)
 //   ถ้ายอด >= เป้าของวันนั้น จะบันทึกถึงเป้า (ปฏิทินผู้เล่นขึ้นติ๊กเขียว) และ award = true ให้ 50 point
 //   ถ้ายอด < เป้า จะลบบันทึกถึงเป้าและดึง point ของวันนั้นคืน
+// PATCH JSON { userId, date, amount }
+//   admin ส่ง point ให้ผู้เล่นสำหรับวันนั้น (ย้อนหลังได้) บวกเข้า users.points ทันที
+//   และบันทึกลง point_grants ให้ผู้เล่นเห็น popup แจ้งจำนวนที่ได้รับ (ดู /api/notices)
 // POST FormData { userId, date, kind: "first-of-day" | "near-goal", photo }
 //   admin อัปโหลดรูปยืนยันแทนที่รูปเดิมของวันนั้น
 
@@ -37,6 +40,7 @@ const fail = (error: string, status: number) =>
   NextResponse.json({ error }, { status, headers: noStore });
 
 const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+const GRANT_MAX = 100000;
 const KINDS = ["first-of-day", "near-goal"] as const;
 type Kind = (typeof KINDS)[number];
 const EXT: Record<string, string> = {
@@ -339,6 +343,54 @@ export async function PUT(req: Request) {
     );
   } catch (e) {
     console.error("admin user-day PUT failed", e);
+    return fail("เซิร์ฟเวอร์ผิดพลาด", 500);
+  }
+}
+
+// ส่ง point ให้ผู้เล่นสำหรับวันนั้น (ย้อนหลังได้) แล้วให้ผู้เล่นเห็น popup แจ้งจำนวนที่ได้รับ
+export async function PATCH(req: Request) {
+  await connection();
+  try {
+    if (!(await isAdminSession())) return fail("ไม่ได้รับอนุญาต", 401);
+
+    let b: Record<string, unknown>;
+    try {
+      b = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return fail("ข้อมูลไม่ถูกต้อง", 400);
+    }
+
+    const userId = b.userId;
+    const date = b.date;
+    const amount = b.amount;
+    if (!userIdOk(userId)) return fail("userId ไม่ถูกต้อง", 400);
+    if (!validYmd(date)) return fail("วันที่ไม่ถูกต้อง", 400);
+    if (date > ymdOf(Date.now())) return fail("ส่ง point ให้วันที่ยังไม่มาไม่ได้", 400);
+    if (
+      typeof amount !== "number" ||
+      !Number.isInteger(amount) ||
+      amount < 1 ||
+      amount > GRANT_MAX
+    ) {
+      return fail("จำนวน point ต้องเป็นเลขจำนวนเต็ม 1 – 100,000", 400);
+    }
+
+    const db = await getDb();
+    const userDoc = await findUser(db, userId);
+    if (!userDoc) return fail("ไม่พบผู้เล่น", 404);
+
+    await addUserPoints(userDoc._id, amount);
+    await db.collection("point_grants").insertOne({
+      userId: String(userDoc._id),
+      day: date,
+      amount,
+      createdAt: Date.now(),
+      seen: false,
+    });
+
+    return NextResponse.json({ ok: true, amount }, { headers: noStore });
+  } catch (e) {
+    console.error("admin user-day PATCH failed", e);
     return fail("เซิร์ฟเวอร์ผิดพลาด", 500);
   }
 }

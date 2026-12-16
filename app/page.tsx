@@ -12,6 +12,7 @@ import History from "./components/History";
 import HomeView from "./components/HomeView";
 import PromoPopup from "./components/PromoPopup";
 import BanNotice from "./components/BanNotice";
+import GrantNotice from "./components/GrantNotice";
 import Setting from "./components/Setting";
 import Navbar, { NAV_ITEMS } from "./components/Navbar";
 import { uploadShot } from "./components/snapshot";
@@ -1285,6 +1286,7 @@ export default function Home() {
         {user && activeBan && banOpen && (
           <BanNotice ban={activeBan} onClose={() => setBanOpen(false)} />
         )}
+        {user && <GrantNotice onPoints={handlePoints} />}
         {!user && <AuthScreen onAuthed={login} />}
       </div>
     );

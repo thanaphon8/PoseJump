@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 // หน้าต่างแสดงผลของผู้เล่นหนึ่งคนในหนึ่งวัน: ยอดโดดรวม และภาพยืนยัน 2 ภาพ
 // ข้อมูลมาจาก GET /api/admin/user-day?userId=...&date=YYYY-MM-DD
 // แก้ไขยอดโดด/point: PUT /api/admin/user-day  อัปโหลดรูปใหม่: POST /api/admin/user-day (FormData)
+// ส่ง point ย้อนหลัง: PATCH /api/admin/user-day (ผู้เล่นจะเห็น popup แจ้งจำนวนที่ได้รับ)
 // คอมพิวเตอร์ (lg ขึ้นไป): หน้าต่างกว้าง แบ่งซ้าย-ขวา ซ้ายสรุปยอด ขวาภาพใหญ่ กดภาพเพื่อขยาย
 // ในหน้าต่างขยาย: ลูกศรซ้าย/ขวาสลับภาพ Esc ปิด
 
@@ -52,6 +53,7 @@ type ShotKind = "first-of-day" | "near-goal";
 
 // ต้องตรงกับ POINT_REWARD ใน lib/admin-stats.ts
 const POINT_REWARD = 50;
+const GRANT_MAX = 100000;
 const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
 
 const fmtNum = (n: number) => n.toLocaleString("en-US");
@@ -334,6 +336,12 @@ export default function UserDayModal({
   const [editBusy, setEditBusy] = useState(false);
   const [editErr, setEditErr] = useState("");
 
+  // ส่ง point ย้อนหลังให้ผู้เล่นในวันนั้น
+  const [grantAmt, setGrantAmt] = useState("");
+  const [grantBusy, setGrantBusy] = useState(false);
+  const [grantErr, setGrantErr] = useState("");
+  const [grantMsg, setGrantMsg] = useState("");
+
   // อัปโหลดรูปใหม่
   const [uploading, setUploading] = useState<ShotKind | null>(null);
   const [uploadErr, setUploadErr] = useState("");
@@ -468,6 +476,58 @@ export default function UserDayModal({
       setEditErr("เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ");
     } finally {
       setEditBusy(false);
+    }
+  };
+
+  // ส่ง point ให้ผู้เล่นสำหรับวันนั้น (ย้อนหลังได้) ผู้เล่นจะเห็น popup แจ้งจำนวนที่ได้รับ
+  const sendGrant = async () => {
+    if (grantBusy || !data) return;
+    const n = Number(grantAmt);
+    if (
+      grantAmt.trim() === "" ||
+      !Number.isInteger(n) ||
+      n < 1 ||
+      n > GRANT_MAX
+    ) {
+      setGrantErr("จำนวน point ต้องเป็นเลขจำนวนเต็ม 1 – 100,000");
+      setGrantMsg("");
+      return;
+    }
+    if (
+      !window.confirm(
+        `ส่ง ${fmtNum(n)} point ให้ ${data.user.name} สำหรับวันที่ ${fmtLong(
+          date
+        )}?\nผู้เล่นจะเห็น popup แจ้งจำนวน point ที่ได้รับ`
+      )
+    )
+      return;
+
+    setGrantBusy(true);
+    setGrantErr("");
+    setGrantMsg("");
+    try {
+      const r = await fetch("/api/admin/user-day", {
+        method: "PATCH",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, date, amount: n }),
+      });
+      if (r.status === 401 || r.status === 403) {
+        onLocked();
+        return;
+      }
+      if (!r.ok) {
+        const d = (await r.json().catch(() => ({}))) as { error?: string };
+        setGrantErr(d.error ?? "ส่ง point ไม่สำเร็จ");
+        return;
+      }
+      setGrantMsg(`ส่ง ${fmtNum(n)} point ให้ ${data.user.name} แล้ว`);
+      setGrantAmt("");
+      onChanged?.();
+    } catch {
+      setGrantErr("เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ");
+    } finally {
+      setGrantBusy(false);
     }
   };
 
@@ -731,6 +791,9 @@ export default function UserDayModal({
                   setEditErr("");
                   setEditTotal(String(data.total));
                   setEditAward(data.points > 0);
+                  setGrantAmt("");
+                  setGrantErr("");
+                  setGrantMsg("");
                 }}
                 className="h-10 flex-1 rounded-full bg-[#EEF2E4] text-[14px] font-semibold sm:flex-none sm:px-6"
               >
@@ -743,6 +806,51 @@ export default function UserDayModal({
               >
                 {editBusy ? "กำลังบันทึก" : "บันทึก"}
               </button>
+            </div>
+
+            {/* ส่ง point ให้ผู้เล่นสำหรับวันนี้ (ย้อนหลังได้) */}
+            <div className="mt-4 border-t border-[#EEF2E4] pt-4">
+              <span className="mb-1.5 block text-[13px] font-medium text-[#6B7A6E]">
+                ส่ง point ให้ผู้เล่นสำหรับวันนี้ (ย้อนหลังได้)
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={GRANT_MAX}
+                  step={1}
+                  value={grantAmt}
+                  placeholder="จำนวน point"
+                  onChange={(e) => {
+                    setGrantAmt(e.target.value);
+                    setGrantErr("");
+                    setGrantMsg("");
+                  }}
+                  className="h-11 w-44 rounded-2xl bg-[#F3F6EC] px-4 text-[16px] tabular-nums outline-none ring-2 ring-transparent placeholder:text-[#A9B79A] focus:ring-[#C9F25B]"
+                />
+                <button
+                  onClick={sendGrant}
+                  disabled={grantBusy || grantAmt.trim() === ""}
+                  className="h-11 rounded-full bg-[#1B2A21] px-6 text-[14px] font-semibold text-[#C9F25B] transition-transform active:scale-95 disabled:opacity-40"
+                >
+                  {grantBusy ? "กำลังส่ง" : "ส่ง point"}
+                </button>
+              </div>
+              <p className="mt-2 text-[12px] leading-relaxed text-[#6B7A6E]">
+                บวกเข้า point สะสมของผู้เล่นทันที ผู้เล่นจะเห็น popup แจ้งจำนวน point
+                ที่ได้รับเมื่อเปิดแอป
+              </p>
+              {grantErr && (
+                <p role="alert" className="mt-2 text-[13px] text-[#D92D20]">
+                  {grantErr}
+                </p>
+              )}
+              {grantMsg && (
+                <p role="status" className="mt-2 text-[13px] font-semibold text-[#3F5E1F]">
+                  {grantMsg}
+                </p>
+              )}
             </div>
           </div>
         )}
