@@ -20,6 +20,8 @@ import { computeDeptTotals } from "@/lib/admin-dept-totals";
 // scope=month (ค่าเริ่มต้น) = สรุปทั้งเดือนนั้น เวลาไทย
 // scope=all = ตั้งแต่เริ่มกิจกรรม (รอบกระโดดแรก) ถึงวันนี้
 //   + deptTotals = ยอดสะสมรายกลุ่ม (key "d:<id>" / "b:<id>") ใช้กับมุมมองแผนก
+// points รวม point ที่ admin ส่ง/หักย้อนหลังแล้ว
+//   grantPoints = ผลรวมส่วนที่ admin ส่ง (+) หรือหัก (-) / grantDays = จำนวนวันที่มีรายการ
 export async function GET(req: Request) {
   if (!(await isAdminSession()))
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -50,7 +52,7 @@ export async function GET(req: Request) {
   }
 
   const [perDay, deptTotals] = await Promise.all([
-    computeRange(db, start, end),
+    computeRange(db, start, end, { grants: true }),
     scope === "all" ? computeDeptTotals(db) : Promise.resolve(undefined),
   ]);
 
@@ -68,12 +70,15 @@ export async function GET(req: Request) {
       rewardDays: number;
       activeDays: number;
       bestDay: number;
+      grantPoints: number;
+      grantDays: number;
     }
   >();
   let activeDays = 0;
 
   for (const list of perDay) {
-    if (list.length > 0) activeDays += 1;
+    // วันที่มีคนโดดจริง (แถวที่มีแต่ point จาก admin ไม่นับ)
+    if (list.some((e) => e.total > 0)) activeDays += 1;
     for (const e of list) {
       // name / avatarUrl / org / employeeId มากับแถวรายวันจาก computeRange อยู่แล้ว
       const a = acc.get(e.userId) ?? {
@@ -88,6 +93,8 @@ export async function GET(req: Request) {
         rewardDays: 0,
         activeDays: 0,
         bestDay: 0,
+        grantPoints: 0,
+        grantDays: 0,
       };
       a.points += e.points;
       a.total += e.total;
@@ -95,6 +102,10 @@ export async function GET(req: Request) {
       if (e.points > 0) a.rewardDays += 1;
       if (e.total > 0) a.activeDays += 1;
       if (e.total > a.bestDay) a.bestDay = e.total;
+      if (e.grantPoints !== 0) {
+        a.grantPoints += e.grantPoints;
+        a.grantDays += 1;
+      }
       acc.set(e.userId, a);
     }
   }
@@ -133,6 +144,8 @@ export async function GET(req: Request) {
       rewardDays: 0,
       activeDays: 0,
       bestDay: 0,
+      grantPoints: 0,
+      grantDays: 0,
     });
   }
 

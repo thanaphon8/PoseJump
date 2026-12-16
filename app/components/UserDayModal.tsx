@@ -8,6 +8,8 @@ import { createPortal } from "react-dom";
 // ข้อมูลมาจาก GET /api/admin/user-day?userId=...&date=YYYY-MM-DD
 // แก้ไขยอดโดด/point: PUT /api/admin/user-day  อัปโหลดรูปใหม่: POST /api/admin/user-day (FormData)
 // ส่ง point ย้อนหลัง: PATCH /api/admin/user-day (ผู้เล่นจะเห็น popup แจ้งจำนวนที่ได้รับ)
+// ลบ 50 point ของวันนั้น: DELETE /api/admin/user-day (ผู้เล่นจะเห็น popup แจ้งการถูกหัก point)
+// รายการที่ admin ส่ง/หัก point ย้อนหลังของวันนั้น แสดงพร้อมเวลาที่กดในคอลัมน์ซ้าย
 // คอมพิวเตอร์ (lg ขึ้นไป): หน้าต่างกว้าง แบ่งซ้าย-ขวา ซ้ายสรุปยอด ขวาภาพใหญ่ กดภาพเพื่อขยาย
 // ในหน้าต่างขยาย: ลูกศรซ้าย/ขวาสลับภาพ Esc ปิด
 
@@ -20,6 +22,8 @@ type OrgInfo = {
   province: string | null;
   region: string | null;
 };
+
+type GrantItem = { id: string; amount: number; createdAt: number };
 
 type UserDay = {
   date: string;
@@ -35,8 +39,12 @@ type UserDay = {
   rounds: number;
   goal: number;
   goalRank: number | null;
+  // point ตามกติกา (ไม่รวมที่ admin ส่ง/หัก) ใช้เป็นค่าเริ่มต้นของฟอร์มแก้ไข
   points: number;
   awarded?: boolean;
+  // ผลรวมที่ admin ส่ง (+) หรือหัก (-) ย้อนหลังให้วันนั้น และรายการแต่ละครั้ง
+  grantPoints?: number;
+  grants?: GrantItem[];
   snapshots: { start: string | null; end: string | null };
   // แบนของวันนั้น หรือแบนที่ยังมีผลอยู่ (null = ไม่ถูกแบน)
   ban: {
@@ -57,6 +65,8 @@ const GRANT_MAX = 100000;
 const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
 
 const fmtNum = (n: number) => n.toLocaleString("en-US");
+const fmtSigned = (n: number) =>
+  n > 0 ? `+${fmtNum(n)}` : n < 0 ? `−${fmtNum(-n)}` : "0";
 
 const fmtDateTime = (t: number) =>
   new Date(t).toLocaleString("th-TH", {
@@ -342,6 +352,11 @@ export default function UserDayModal({
   const [grantErr, setGrantErr] = useState("");
   const [grantMsg, setGrantMsg] = useState("");
 
+  // ลบ 50 point ของวันนั้น
+  const [revokeBusy, setRevokeBusy] = useState(false);
+  const [revokeErr, setRevokeErr] = useState("");
+  const [revokeMsg, setRevokeMsg] = useState("");
+
   // อัปโหลดรูปใหม่
   const [uploading, setUploading] = useState<ShotKind | null>(null);
   const [uploadErr, setUploadErr] = useState("");
@@ -497,7 +512,7 @@ export default function UserDayModal({
       !window.confirm(
         `ส่ง ${fmtNum(n)} point ให้ ${data.user.name} สำหรับวันที่ ${fmtLong(
           date
-        )}?\nผู้เล่นจะเห็น popup แจ้งจำนวน point ที่ได้รับ`
+        )}?\npoint นี้จะถูกรวมเข้ากับวัน สัปดาห์ และเดือนนั้น และผู้เล่นจะเห็น popup แจ้งจำนวน point ที่ได้รับ`
       )
     )
       return;
@@ -505,6 +520,8 @@ export default function UserDayModal({
     setGrantBusy(true);
     setGrantErr("");
     setGrantMsg("");
+    setRevokeErr("");
+    setRevokeMsg("");
     try {
       const r = await fetch("/api/admin/user-day", {
         method: "PATCH",
@@ -523,11 +540,61 @@ export default function UserDayModal({
       }
       setGrantMsg(`ส่ง ${fmtNum(n)} point ให้ ${data.user.name} แล้ว`);
       setGrantAmt("");
+      setReloadKey((k) => k + 1);
       onChanged?.();
     } catch {
       setGrantErr("เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ");
     } finally {
       setGrantBusy(false);
+    }
+  };
+
+  // ลบ 50 point ของวันนั้น (ย้อนหลังได้) หักได้ไม่เกินที่ผู้เล่นมี ผู้เล่นจะเห็น popup แจ้งการถูกหัก
+  const revokePoints = async () => {
+    if (revokeBusy || !data) return;
+    if (
+      !window.confirm(
+        `ลบ ${POINT_REWARD} point ของ ${data.user.name} สำหรับวันที่ ${fmtLong(
+          date
+        )}?\nถ้า point ของวันนั้นหรือของผู้เล่นมีไม่ถึง ${POINT_REWARD} จะหักเท่าที่มี (ต่ำสุด 0)\nผู้เล่นจะเห็น popup แจ้งการถูกหัก point`
+      )
+    )
+      return;
+
+    setRevokeBusy(true);
+    setRevokeErr("");
+    setRevokeMsg("");
+    setGrantErr("");
+    setGrantMsg("");
+    try {
+      const r = await fetch("/api/admin/user-day", {
+        method: "DELETE",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, date }),
+      });
+      if (r.status === 401 || r.status === 403) {
+        onLocked();
+        return;
+      }
+      if (!r.ok) {
+        const d = (await r.json().catch(() => ({}))) as { error?: string };
+        setRevokeErr(d.error ?? "ลบ point ไม่สำเร็จ");
+        return;
+      }
+      const d = (await r.json().catch(() => ({}))) as { deducted?: number };
+      const got = typeof d.deducted === "number" ? d.deducted : POINT_REWARD;
+      setRevokeMsg(
+        got < POINT_REWARD
+          ? `หัก ${fmtNum(got)} point จาก ${data.user.name} แล้ว (point ของวันนั้นหรือของผู้เล่นมีไม่ถึง ${POINT_REWARD})`
+          : `ลบ ${fmtNum(got)} point ของ ${data.user.name} แล้ว`
+      );
+      setReloadKey((k) => k + 1);
+      onChanged?.();
+    } catch {
+      setRevokeErr("เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ");
+    } finally {
+      setRevokeBusy(false);
     }
   };
 
@@ -639,6 +706,11 @@ export default function UserDayModal({
       o.region ? `${o.province} · ${o.region}` : o.province,
     ]);
   const cur = preview !== null ? shots[preview] : null;
+
+  // point ของวันนั้นทั้งหมด = ตามกติกา + ที่ admin ส่ง (+) / หัก (-)
+  const grantPoints = data?.grantPoints ?? 0;
+  const grantList = data?.grants ?? [];
+  const dayPoints = (data?.points ?? 0) + grantPoints;
 
   // วันนี้ถูกแบน (คะแนนของวันนั้นถูกตัด) แก้ไขไม่ได้จนกว่าจะปลดแบน
   const dayBanned = !!data?.ban && data.ban.day === date;
@@ -794,6 +866,8 @@ export default function UserDayModal({
                   setGrantAmt("");
                   setGrantErr("");
                   setGrantMsg("");
+                  setRevokeErr("");
+                  setRevokeMsg("");
                 }}
                 className="h-10 flex-1 rounded-full bg-[#EEF2E4] text-[14px] font-semibold sm:flex-none sm:px-6"
               >
@@ -838,8 +912,8 @@ export default function UserDayModal({
                 </button>
               </div>
               <p className="mt-2 text-[12px] leading-relaxed text-[#6B7A6E]">
-                บวกเข้า point สะสมของผู้เล่นทันที ผู้เล่นจะเห็น popup แจ้งจำนวน point
-                ที่ได้รับเมื่อเปิดแอป
+                บวกเข้า point สะสมของผู้เล่นทันที และรวมเข้ากับ point ของวัน สัปดาห์ และเดือนนั้น
+                ผู้เล่นจะเห็น popup แจ้งจำนวน point ที่ได้รับเมื่อเปิดแอป
               </p>
               {grantErr && (
                 <p role="alert" className="mt-2 text-[13px] text-[#D92D20]">
@@ -849,6 +923,34 @@ export default function UserDayModal({
               {grantMsg && (
                 <p role="status" className="mt-2 text-[13px] font-semibold text-[#3F5E1F]">
                   {grantMsg}
+                </p>
+              )}
+            </div>
+
+            {/* ลบ 50 point ของวันนั้น (ย้อนหลังได้) */}
+            <div className="mt-4 border-t border-[#EEF2E4] pt-4">
+              <span className="mb-1.5 block text-[13px] font-medium text-[#6B7A6E]">
+                ลบ point ของวันนี้ (ย้อนหลังได้)
+              </span>
+              <button
+                onClick={revokePoints}
+                disabled={revokeBusy}
+                className="h-11 rounded-full bg-[#FDE8E6] px-6 text-[14px] font-semibold text-[#D92D20] transition-transform hover:bg-[#FBD5D1] active:scale-95 disabled:opacity-40"
+              >
+                {revokeBusy ? "กำลังลบ" : `ลบ ${POINT_REWARD} point`}
+              </button>
+              <p className="mt-2 text-[12px] leading-relaxed text-[#6B7A6E]">
+                หัก point สะสมของผู้เล่น {POINT_REWARD} point หาก point ของวันนั้นหรือของผู้เล่นมีไม่ถึงจะหักเท่าที่มี (ต่ำสุด 0)
+                รายการหักจะแสดงเป็นค่าลบในวัน สัปดาห์ และเดือนนั้น ผู้เล่นจะเห็น popup แจ้งการถูกหัก point เมื่อเปิดแอป
+              </p>
+              {revokeErr && (
+                <p role="alert" className="mt-2 text-[13px] text-[#D92D20]">
+                  {revokeErr}
+                </p>
+              )}
+              {revokeMsg && (
+                <p role="status" className="mt-2 text-[13px] font-semibold text-[#3F5E1F]">
+                  {revokeMsg}
                 </p>
               )}
             </div>
@@ -1004,13 +1106,46 @@ export default function UserDayModal({
                   <StatBox label="point">
                     <span
                       className={
-                        data.points > 0 ? "text-[#3F5E1F]" : "text-[#A9B79A]"
+                        dayPoints > 0
+                          ? "text-[#3F5E1F]"
+                          : dayPoints < 0
+                            ? "text-[#D92D20]"
+                            : "text-[#A9B79A]"
                       }
                     >
-                      {data.points > 0 ? `+${fmtNum(data.points)}` : "–"}
+                      {dayPoints !== 0 ? fmtSigned(dayPoints) : "–"}
                     </span>
                   </StatBox>
                 </div>
+
+                {/* point ที่ admin ส่ง/หักย้อนหลังให้วันนี้ พร้อมเวลาที่กด */}
+                {grantList.length > 0 && (
+                  <div className="mt-3 shrink-0 rounded-2xl bg-[#FFF4E0] p-3 text-[13px]">
+                    <div className="font-semibold text-[#B54708]">
+                      admin ส่ง/หัก point ของวันนี้ รวม {fmtSigned(grantPoints)}
+                    </div>
+                    <ul className="mt-1.5 space-y-1">
+                      {grantList.map((g) => (
+                        <li
+                          key={g.id}
+                          className="flex items-center justify-between gap-3"
+                        >
+                          <span className="text-[#6B7A6E]">
+                            {g.amount > 0 ? "ส่ง" : "หัก"} เมื่อ{" "}
+                            {fmtDateTime(g.createdAt)}
+                          </span>
+                          <span
+                            className={`font-semibold tabular-nums ${
+                              g.amount > 0 ? "text-[#3F5E1F]" : "text-[#D92D20]"
+                            }`}
+                          >
+                            {fmtSigned(g.amount)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {orgRows.length > 0 && (
                   <dl className="mt-3 shrink-0 divide-y divide-[#E3EAD6] overflow-hidden rounded-2xl bg-white text-[14px]">

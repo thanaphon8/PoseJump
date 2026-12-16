@@ -91,6 +91,15 @@ export type OrgInfo = {
   groupName: string | null;
 };
 
+// point ที่ admin ส่ง (amount เป็นบวก) หรือหัก (amount เป็นลบ) ย้อนหลังให้ผู้เล่นในวันนั้น
+// เก็บใน collection point_grants (day = วันที่ที่ส่งให้ ไม่ใช่วันที่กดส่ง)
+export type GrantItem = {
+  id: string;
+  amount: number;
+  createdAt: number; // เวลาที่ admin กดส่ง/หัก (epoch ms)
+};
+export type GrantSum = { amount: number; items: GrantItem[] };
+
 export type DayEntry = {
   userId: string;
   name: string;
@@ -100,7 +109,14 @@ export type DayEntry = {
   rounds: number;
   goal: number;
   goalRank: number | null;
+  // point ของวันนั้นทั้งหมด = basePoints + grantPoints
+  // (grantPoints เป็น 0 เสมอ ถ้าไม่ได้เรียกด้วย { grants: true })
   points: number;
+  // point ตามกติกา 100 คนแรกที่ถึงเป้า (หรือค่าที่ admin ตั้งเองจากหน้าแก้ไข)
+  basePoints: number;
+  // ผลรวม point ที่ admin ส่ง (+) หรือหัก (-) ย้อนหลังให้วันนั้น
+  grantPoints: number;
+  grants: GrantItem[];
   avatarUrl: string | null;
   org: OrgInfo;
 };
@@ -177,9 +193,41 @@ async function loadUserMap(db: Db, rows: Row[]) {
 const aliveOnly = (rows: Row[], userMap: Map<string, Row>) =>
   rows.filter((r) => userMap.has(String(r.userId)));
 
+// point ที่ admin ตั้งเองจากหน้าแก้ไข (goal_hits ที่มี adminEdited) ในช่วงวัน [fromYmd, toYmd]
+// คืน Map<วัน YYYY-MM-DD, Map<userId, award>> ใช้แทนกติกา 100 คนแรก
+// (เช่น admin เลือก "ไม่ให้ point" ผู้เล่นไม่ได้ point จริง หน้า admin ต้องไม่แสดง point ให้)
+async function adminAwardsByDay(
+  db: Db,
+  fromYmd: string,
+  toYmd: string
+): Promise<Map<string, Map<string, number>>> {
+  const rows = await db
+    .collection("goal_hits")
+    .find({ day: { $gte: fromYmd, $lte: toYmd }, adminEdited: true })
+    .toArray();
+
+  const out = new Map<string, Map<string, number>>();
+  for (const r of rows) {
+    if (typeof r.award !== "number") continue;
+    const day = String(r.day);
+    let byUser = out.get(day);
+    if (!byUser) {
+      byUser = new Map();
+      out.set(day, byUser);
+    }
+    byUser.set(String(r.userId), r.award);
+  }
+  return out;
+}
+
 // รอบกระโดดของหนึ่งวัน (เรียงเวลาแล้ว) -> ผลของทุกคน เรียงตามยอดรวมมากไปน้อย
 // goalRank = ลำดับเวลาที่ยอดสะสมของวันนั้นถึงเป้า (1 = ถึงก่อน)
-function buildDay(rows: Row[], userMap: Map<string, Row>): DayEntry[] {
+// awards = point ที่ admin ตั้งเองของวันนั้น (userId -> award) ถ้ามีใช้แทนกติกา 100 คนแรก
+function buildDay(
+  rows: Row[],
+  userMap: Map<string, Row>,
+  awards?: Map<string, number>
+): DayEntry[] {
   if (rows.length === 0) return [];
 
   // เป้าของวันนี้ (ทุกแถวใน rows อยู่วันไทยเดียวกัน)
@@ -212,6 +260,12 @@ function buildDay(rows: Row[], userMap: Map<string, Row>): DayEntry[] {
     .map(([k, a]) => {
       const u = userMap.get(k);
       const goalRank = rankOf.get(k) ?? null;
+      const rule =
+        pointsOn && goalRank !== null && goalRank <= POINT_QUOTA
+          ? POINT_REWARD
+          : 0;
+      const set = awards?.get(k);
+      const pts = set !== undefined ? set : rule;
       return {
         userId: k,
         name: String(u?.nickname ?? u?.display ?? "?"),
@@ -221,15 +275,111 @@ function buildDay(rows: Row[], userMap: Map<string, Row>): DayEntry[] {
         rounds: a.rounds,
         goal,
         goalRank,
-        points:
-          pointsOn && goalRank !== null && goalRank <= POINT_QUOTA
-            ? POINT_REWARD
-            : 0,
+        points: pts,
+        basePoints: pts,
+        grantPoints: 0,
+        grants: [] as GrantItem[],
         avatarUrl: avatarOf(u),
         org: orgFromUser(u),
       };
     })
     .sort((a, b) => b.total - a.total);
+}
+
+// point ที่ admin ส่ง/หักย้อนหลัง ในช่วงวัน [fromYmd, toYmd] (รวมทั้งสองวัน)
+// คืน Map<วัน YYYY-MM-DD, Map<userId, ผลรวม + รายการ>>
+export async function grantsByDay(
+  db: Db,
+  fromYmd: string,
+  toYmd: string
+): Promise<Map<string, Map<string, GrantSum>>> {
+  const rows = await db
+    .collection("point_grants")
+    .find({ day: { $gte: fromYmd, $lte: toYmd } })
+    .sort({ createdAt: 1 })
+    .toArray();
+
+  const out = new Map<string, Map<string, GrantSum>>();
+  for (const r of rows) {
+    const amount = Number(r.amount);
+    if (!Number.isFinite(amount) || amount === 0) continue;
+    const day = String(r.day);
+    const uid = String(r.userId);
+    let byUser = out.get(day);
+    if (!byUser) {
+      byUser = new Map();
+      out.set(day, byUser);
+    }
+    const g = byUser.get(uid) ?? { amount: 0, items: [] as GrantItem[] };
+    g.amount += amount;
+    g.items.push({
+      id: String(r._id),
+      amount,
+      createdAt: Number(r.createdAt) || 0,
+    });
+    byUser.set(uid, g);
+  }
+  return out;
+}
+
+// รวม point ที่ admin ส่ง/หักย้อนหลัง เข้ากับผลของวันนั้น เหมือนได้ point ปกติ
+// คนที่ไม่ได้โดดแต่มีรายการส่ง point จะถูกเพิ่มเป็นแถว (โดด 0 ครั้ง)
+// คนที่ถูกแบนในวันนั้น (voided) ไม่นับ เหมือนคะแนนวันนั้นถูกตัดทั้งหมด
+async function mergeGrants(
+  db: Db,
+  list: DayEntry[],
+  day: string,
+  grants: Map<string, GrantSum> | undefined,
+  voided: { has(id: string): boolean } | undefined,
+  userMap: Map<string, Row>
+): Promise<DayEntry[]> {
+  if (!grants || grants.size === 0) return list;
+
+  const missing = [...grants.keys()].filter((k) => !userMap.has(k));
+  if (missing.length > 0) {
+    const more = await loadUserMap(
+      db,
+      missing.map((userId) => ({ userId }))
+    );
+    more.forEach((v, k) => userMap.set(k, v));
+  }
+
+  const have = new Set(list.map((e) => e.userId));
+  const merged: DayEntry[] = list.map((e) => {
+    const g = grants.get(e.userId);
+    return g
+      ? {
+          ...e,
+          points: e.basePoints + g.amount,
+          grantPoints: g.amount,
+          grants: g.items,
+        }
+      : e;
+  });
+
+  const goal = goalOfDate(day);
+  for (const [uid, g] of grants) {
+    if (have.has(uid) || voided?.has(uid)) continue;
+    const u = userMap.get(uid);
+    if (!u) continue; // บัญชีถูกลบแล้ว
+    merged.push({
+      userId: uid,
+      name: String(u.nickname ?? u.display ?? "?"),
+      username: String(u.username ?? ""),
+      employeeId: employeeIdOf(u),
+      total: 0,
+      rounds: 0,
+      goal,
+      goalRank: null,
+      points: g.amount,
+      basePoints: 0,
+      grantPoints: g.amount,
+      grants: g.items,
+      avatarUrl: avatarOf(u),
+      org: orgFromUser(u),
+    });
+  }
+  return merged;
 }
 
 // เติมสังกัด (org) รูปโปรไฟล์ และรหัสพนักงาน ให้แถวที่มี userId
@@ -256,23 +406,39 @@ export async function withOrg<T extends { userId: string }>(
 // ผลของทุกคนในหนึ่งวัน
 // ผู้เล่นที่ถูกแบนในวันนั้นถูกตัดออกก่อนคำนวณ เหมือนไม่ได้เล่น
 // ลำดับถึงเป้าและ point ของคนที่เหลือจึงเลื่อนขึ้นเอง (คนที่ 101 ขึ้นมาแทน)
-export async function computeDay(db: Db, start: number): Promise<DayEntry[]> {
+// opts.grants = true: รวม point ที่ admin ส่ง/หักย้อนหลังของวันนั้นเข้า points ด้วย
+export async function computeDay(
+  db: Db,
+  start: number,
+  opts: { grants?: boolean } = {}
+): Promise<DayEntry[]> {
   // ลบข้อมูลของบัญชีที่ไม่มีอยู่แล้วออกจากฐานข้อมูลจริง (ไม่เกิน 1 ครั้ง/นาที)
   await purgeOrphansThrottled(db);
 
-  const voided = await voidedUsersOfDay(db, ymdOf(start));
+  const day = ymdOf(start);
+  const voided = await voidedUsersOfDay(db, day);
 
   const rows = (await db
     .collection(JUMPS_COLLECTION)
     .find({ ts: { $gte: start, $lt: start + DAY_MS } })
     .sort({ ts: 1 })
     .toArray()) as Row[];
-  if (rows.length === 0) return [];
-  const userMap = await loadUserMap(db, rows);
+
+  const grants = opts.grants
+    ? (await grantsByDay(db, day, day)).get(day)
+    : undefined;
+  if (rows.length === 0 && !grants) return [];
+
+  const userMap =
+    rows.length > 0 ? await loadUserMap(db, rows) : new Map<string, Row>();
   const kept = aliveOnly(rows, userMap).filter(
     (r) => !voided.has(String(r.userId))
   );
-  return buildDay(kept, userMap);
+  const awards = (await adminAwardsByDay(db, day, day)).get(day);
+  const built = buildDay(kept, userMap, awards);
+  return opts.grants
+    ? mergeGrants(db, built, day, grants, voided, userMap)
+    : built;
 }
 
 // ผู้เล่นที่ถูกแบนในวันนั้น (ไว้ให้หน้า admin แสดงและปลดแบน)
@@ -329,10 +495,12 @@ export async function computeDayBanned(
 // ผลหลายวันในครั้งเดียว (ดึงฐานข้อมูลรอบเดียว) start ต้องเป็นเที่ยงคืนเวลาไทย
 // คืนอาร์เรย์ยาว (end - start) / 1 วัน แต่ละช่อง = ผลของวันนั้น
 // วันที่ผู้เล่นถูกแบนถูกตัดออก (ยอดโดด ลำดับ point) เหมือนไม่ได้เล่นวันนั้น
+// opts.grants = true: รวม point ที่ admin ส่ง/หักย้อนหลังของแต่ละวันเข้า points ด้วย
 export async function computeRange(
   db: Db,
   start: number,
-  end: number
+  end: number,
+  opts: { grants?: boolean } = {}
 ): Promise<DayEntry[][]> {
   // ลบข้อมูลของบัญชีที่ไม่มีอยู่แล้วออกจากฐานข้อมูลจริง (ไม่เกิน 1 ครั้ง/นาที)
   await purgeOrphansThrottled(db);
@@ -346,11 +514,17 @@ export async function computeRange(
     .find({ ts: { $gte: start, $lt: end } })
     .sort({ ts: 1 })
     .toArray()) as Row[];
-  if (rows.length === 0) return out;
+
+  const grantMap = opts.grants
+    ? await grantsByDay(db, ymdOf(start), ymdOf(end - 1))
+    : null;
+  if (rows.length === 0 && (!grantMap || grantMap.size === 0)) return out;
 
   const voidedByDay = await voidedUsersByDay(db, ymdOf(start), ymdOf(end - 1));
+  const awardMap = await adminAwardsByDay(db, ymdOf(start), ymdOf(end - 1));
 
-  const userMap = await loadUserMap(db, rows);
+  const userMap =
+    rows.length > 0 ? await loadUserMap(db, rows) : new Map<string, Row>();
   const buckets: Row[][] = Array.from({ length: n }, () => []);
   for (const r of aliveOnly(rows, userMap)) {
     const i = Math.floor((Number(r.ts) - start) / DAY_MS);
@@ -360,9 +534,23 @@ export async function computeRange(
       buckets[i].push(r);
     }
   }
-  buckets.forEach((b, i) => {
-    out[i] = buildDay(b, userMap);
-  });
+
+  for (let i = 0; i < n; i++) {
+    const day = ymdOf(start + i * DAY_MS);
+    const built = buildDay(buckets[i], userMap, awardMap.get(day));
+    if (grantMap) {
+      out[i] = await mergeGrants(
+        db,
+        built,
+        day,
+        grantMap.get(day),
+        voidedByDay.get(day),
+        userMap
+      );
+    } else {
+      out[i] = built;
+    }
+  }
   return out;
 }
 

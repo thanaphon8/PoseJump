@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 // หน้าต่างแสดงผลรายเดือนของผู้เล่นหนึ่งคน: สังกัด + ปฏิทินวันที่ถึงเป้า
 // ข้อมูลมาจาก GET /api/admin/user-month?userId=...&month=YYYY-MM
 // กดวันไหนก็ได้ที่ไม่ใช่วันอนาคต (รวมวันที่ไม่ได้โดด) เพื่อเปิด UserDayModal แก้ไขผล/รูปของวันนั้น
+// วันที่ admin ส่ง/หัก point ย้อนหลังมีจุดสีส้มที่ปฏิทิน และมีรายการสรุปพร้อมเวลาที่กด
 
 type OrgInfo = {
   company: string | null;
@@ -18,13 +19,19 @@ type OrgInfo = {
   region: string | null;
 };
 
+type GrantItem = { id: string; amount: number; createdAt: number };
+
 type DayRow = {
   date: string;
   total: number;
   rounds: number;
   goal: number;
   goalRank: number | null;
+  // point ทั้งหมดของวัน (รวมที่ admin ส่ง/หัก)
   points: number;
+  basePoints?: number;
+  grantPoints?: number;
+  grants?: GrantItem[];
   reached: boolean;
 };
 
@@ -44,10 +51,14 @@ type UserMonth = {
   activeDays: number;
   rewardDays: number;
   points: number;
+  grantPoints?: number;
+  grantDays?: number;
   total: number;
 };
 
 const fmtNum = (n: number) => n.toLocaleString("en-US");
+const fmtSigned = (n: number) =>
+  n > 0 ? `+${fmtNum(n)}` : n < 0 ? `−${fmtNum(-n)}` : "0";
 // ตัวเลขเล็กใต้วันที่ในปฏิทิน: 1,234 -> 1.2k กันล้นช่อง
 const fmtTiny = (n: number) =>
   n >= 10000
@@ -67,6 +78,15 @@ const fmtLong = (ymd: string) =>
     day: "numeric",
     month: "long",
     timeZone: "UTC",
+  });
+const fmtDateTime = (t: number) =>
+  new Date(t).toLocaleString("th-TH", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Bangkok",
   });
 // เดือนปัจจุบันตามเวลาไทย (YYYY-MM) และเลื่อนเดือนทีละ n
 const nowMonth = () =>
@@ -218,6 +238,11 @@ export default function UserMonthModal({
   ];
   const ymd = (d: number) => `${month}-${String(d).padStart(2, "0")}`;
   const reachedList = (data?.days ?? []).filter((d) => d.reached);
+  // วันที่ admin ส่ง/หัก point ย้อนหลังให้ผู้เล่นคนนี้
+  const grantDaysList = (data?.days ?? []).filter(
+    (d) => (d.grantPoints ?? 0) !== 0 || (d.grants?.length ?? 0) > 0
+  );
+  const grantTotal = data?.grantPoints ?? 0;
 
   return createPortal(
     <div
@@ -339,11 +364,28 @@ export default function UserMonthModal({
                   <StatBox label="วันที่โดด">{fmtNum(data.activeDays)}</StatBox>
                   <StatBox label="ได้ point">{fmtNum(data.rewardDays)}</StatBox>
                   <StatBox label="point">
-                    <span className={data.points > 0 ? "text-[#3F5E1F]" : "text-[#A9B79A]"}>
+                    <span
+                      className={
+                        data.points > 0
+                          ? "text-[#3F5E1F]"
+                          : data.points < 0
+                            ? "text-[#D92D20]"
+                            : "text-[#A9B79A]"
+                      }
+                    >
                       {fmtNum(data.points)}
                     </span>
                   </StatBox>
                 </div>
+                {grantTotal !== 0 && (
+                  <div className="mt-3 rounded-2xl bg-[#FFF4E0] px-4 py-3 text-center text-[13px] text-[#B54708]">
+                    รวม point ข้างบนแล้ว: admin ส่ง/หัก{" "}
+                    <span className="font-semibold tabular-nums">
+                      {fmtSigned(grantTotal)}
+                    </span>{" "}
+                    point ({fmtNum(data.grantDays ?? grantDaysList.length)} วัน)
+                  </div>
+                )}
                 <div className="mt-3 rounded-2xl bg-white p-3 text-center">
                   <div className="text-[12px] text-[#6B7A6E]">โดดรวมเดือนนี้</div>
                   <div className="mt-1 text-[22px] font-semibold tabular-nums">
@@ -390,29 +432,45 @@ export default function UserMonthModal({
                     const date = ymd(d);
                     const row = byDate.get(date);
                     const future = date > today;
+                    const grant = row?.grantPoints ?? 0;
+                    const hasGrant =
+                      grant !== 0 || (row?.grants?.length ?? 0) > 0;
+                    // วันที่ไม่ได้โดดแต่ admin ส่ง/หัก point ให้
+                    const grantOnly = !!row && row.total === 0;
                     const cls = row?.reached
                       ? "bg-[#3F5E1F] font-semibold text-[#C9F25B]"
-                      : row
-                        ? "bg-[#EEF2E4] text-[#1B2A21]"
-                        : future
-                          ? "text-[#A9B79A]"
-                          : "border border-[#C5CFB5] text-[#6B7A6E] enabled:hover:bg-[#EEF2E4]";
+                      : grantOnly
+                        ? "bg-[#FEF0C7] text-[#1B2A21]"
+                        : row
+                          ? "bg-[#EEF2E4] text-[#1B2A21]"
+                          : future
+                            ? "text-[#A9B79A]"
+                            : "border border-[#C5CFB5] text-[#6B7A6E] enabled:hover:bg-[#EEF2E4]";
+                    const tip = row
+                      ? [
+                          `${fmtNum(row.total)} / ${fmtNum(row.goal)} ครั้ง`,
+                          row.points !== 0
+                            ? `point ${fmtSigned(row.points)}`
+                            : null,
+                          hasGrant
+                            ? `admin ${grant > 0 ? "ส่ง" : "หัก"} ${fmtNum(
+                                Math.abs(grant)
+                              )} point`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : future
+                        ? undefined
+                        : "ไม่ได้โดด · กดเพื่อแก้ไข";
                     return (
                       <button
                         key={d}
                         type="button"
                         disabled={!onPickDay || future}
                         onClick={() => onPickDay?.(date)}
-                        title={
-                          row
-                            ? `${fmtNum(row.total)} / ${fmtNum(row.goal)} ครั้ง${
-                                row.points > 0 ? ` · +${row.points} point` : ""
-                              }`
-                            : future
-                              ? undefined
-                              : "ไม่ได้โดด · กดเพื่อแก้ไข"
-                        }
-                        className={`flex aspect-square flex-col items-center justify-center rounded-full text-[13px] leading-none tabular-nums transition-transform enabled:active:scale-90 ${cls}`}
+                        title={tip}
+                        className={`relative flex aspect-square flex-col items-center justify-center rounded-full text-[13px] leading-none tabular-nums transition-transform enabled:active:scale-90 ${cls}`}
                       >
                         <span>{d}</span>
                         {row && (
@@ -421,8 +479,18 @@ export default function UserMonthModal({
                               row.reached ? "text-[#C9F25B]/80" : "text-[#6B7A6E]"
                             }`}
                           >
-                            {fmtTiny(row.total)}
+                            {row.total > 0
+                              ? fmtTiny(row.total)
+                              : grant !== 0
+                                ? fmtSigned(grant)
+                                : "0"}
                           </span>
+                        )}
+                        {hasGrant && (
+                          <span
+                            aria-hidden
+                            className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[#F79009] ring-1 ring-white"
+                          />
                         )}
                       </button>
                     );
@@ -440,6 +508,14 @@ export default function UserMonthModal({
                   <span className="flex items-center gap-1.5">
                     <span className="h-3 w-3 rounded-full border border-[#C5CFB5]" />
                     ไม่ได้โดด
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-3 w-3 rounded-full bg-[#FEF0C7]" />
+                    ไม่ได้โดด แต่ admin ส่ง/หัก point
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-[#F79009]" />
+                    admin ส่ง/หัก point ย้อนหลัง
                   </span>
                 </div>
 
@@ -479,6 +555,51 @@ export default function UserMonthModal({
                       </li>
                     ))}
                   </ul>
+                )}
+
+                {/* รายการวันที่ admin ส่ง/หัก point ย้อนหลังให้ผู้เล่นคนนี้ */}
+                {grantDaysList.length > 0 && (
+                  <div className="mt-4">
+                    <h4 className="text-[14px] font-semibold text-[#B54708]">
+                      admin ส่ง/หัก point ย้อนหลังใน{fmtMonth(month)}
+                    </h4>
+                    <ul className="mt-2 divide-y divide-[#F5E3C0] overflow-hidden rounded-2xl bg-[#FFF4E0]">
+                      {grantDaysList.map((d) => (
+                        <li key={d.date}>
+                          <button
+                            type="button"
+                            disabled={!onPickDay}
+                            onClick={() => onPickDay?.(d.date)}
+                            className="flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left text-[14px] enabled:hover:bg-[#FDEBC8]"
+                          >
+                            <span className="min-w-0">
+                              <span className="block truncate font-semibold">
+                                สำหรับวัน {fmtLong(d.date)}
+                              </span>
+                              {(d.grants ?? []).map((g) => (
+                                <span
+                                  key={g.id}
+                                  className="block text-[12px] text-[#6B7A6E]"
+                                >
+                                  {g.amount > 0 ? "ส่ง" : "หัก"} {fmtSigned(g.amount)}{" "}
+                                  · กดเมื่อ {fmtDateTime(g.createdAt)}
+                                </span>
+                              ))}
+                            </span>
+                            <span
+                              className={`shrink-0 font-semibold tabular-nums ${
+                                (d.grantPoints ?? 0) > 0
+                                  ? "text-[#3F5E1F]"
+                                  : "text-[#D92D20]"
+                              }`}
+                            >
+                              {fmtSigned(d.grantPoints ?? 0)}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </section>
             </div>

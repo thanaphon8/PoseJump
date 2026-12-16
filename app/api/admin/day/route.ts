@@ -13,6 +13,8 @@ import {
 
 // GET /api/admin/day?date=YYYY-MM-DD (ไม่ส่ง = วันนี้เวลาไทย)
 // entries = ผู้เล่นที่นับคะแนน (ไม่รวมคนที่ถูกแบนในวันนั้น)
+//   points = point ทั้งหมดของวันนั้น รวมที่ admin ส่ง/หักย้อนหลังแล้ว
+//   basePoints = point ตามกติกา 100 คนแรก / grantPoints = ส่วนที่ admin ส่ง (+) หรือหัก (-)
 // banned  = ผู้เล่นที่ถูกแบนในวันนั้น (ไว้แสดงและปลดแบน)
 export async function GET(req: Request) {
   if (!(await isAdminSession()))
@@ -24,7 +26,7 @@ export async function GET(req: Request) {
   const db = await getDb();
   const start = dayStartOf(date);
   const [list, banned] = await Promise.all([
-    computeDay(db, start),
+    computeDay(db, start, { grants: true }),
     computeDayBanned(db, start),
   ]);
   const entries = list.map((e, i) => ({ rank: i + 1, ...e }));
@@ -34,7 +36,8 @@ export async function GET(req: Request) {
     quota: POINT_QUOTA,
     reward: POINT_REWARD,
     reachedCount: entries.filter((e) => e.goalRank !== null).length,
-    awardedCount: entries.filter((e) => e.points > 0).length,
+    // นับเฉพาะคนที่ได้ตามโควตา 100 คนแรก ไม่รวมที่ admin ส่งให้
+    awardedCount: entries.filter((e) => e.basePoints > 0).length,
     entries,
     banned,
   });

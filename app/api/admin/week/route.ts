@@ -12,6 +12,8 @@ import {
 
 // GET /api/admin/week?date=YYYY-MM-DD
 // date = วันไหนก็ได้ในสัปดาห์นั้น (จันทร์-อาทิตย์ เวลาไทย) ไม่ส่ง = สัปดาห์นี้
+// points / perDay รวม point ที่ admin ส่ง/หักย้อนหลังของแต่ละวันแล้ว
+// perDayGrant = ส่วนที่ admin ส่ง (+) หรือหัก (-) ของแต่ละวัน, grantPoints = ผลรวมทั้งสัปดาห์
 export async function GET(req: Request) {
   if (!(await isAdminSession()))
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -21,7 +23,9 @@ export async function GET(req: Request) {
   const starts = Array.from({ length: 7 }, (_, i) => monday + i * DAY_MS);
 
   const db = await getDb();
-  const perDay = await Promise.all(starts.map((s) => computeDay(db, s)));
+  const perDay = await Promise.all(
+    starts.map((s) => computeDay(db, s, { grants: true }))
+  );
 
   const acc = new Map<
     string,
@@ -35,6 +39,8 @@ export async function GET(req: Request) {
       total: number;
       rewardDays: number;
       perDay: number[];
+      perDayGrant: number[];
+      grantPoints: number;
     }
   >();
   perDay.forEach((list, di) => {
@@ -49,11 +55,15 @@ export async function GET(req: Request) {
         total: 0,
         rewardDays: 0,
         perDay: Array(7).fill(0),
+        perDayGrant: Array(7).fill(0),
+        grantPoints: 0,
       };
       a.points += e.points;
       a.total += e.total;
       if (e.points > 0) a.rewardDays += 1;
       a.perDay[di] = e.points;
+      a.perDayGrant[di] = e.grantPoints;
+      a.grantPoints += e.grantPoints;
       acc.set(e.userId, a);
     }
   });

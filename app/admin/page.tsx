@@ -57,7 +57,12 @@ type DayEntry = {
   rounds: number;
   goal: number;
   goalRank: number | null;
+  // point ทั้งหมดของวัน (รวมที่ admin ส่ง/หัก)
   points: number;
+  // point ตามกติกา 100 คนแรก
+  basePoints: number;
+  // ส่วนที่ admin ส่ง (+) หรือหัก (-) ย้อนหลัง
+  grantPoints: number;
   org?: OrgInfo;
 };
 // ผู้เล่นที่ถูกแบนในวันนั้น (ไม่อยู่ในอันดับ ไม่นับคะแนน)
@@ -99,6 +104,9 @@ type WeekEntry = {
   total: number;
   rewardDays: number;
   perDay: number[];
+  // ส่วนที่ admin ส่ง (+) หรือหัก (-) ของแต่ละวัน และรวมทั้งสัปดาห์
+  perDayGrant: number[];
+  grantPoints: number;
   org?: OrgInfo;
 };
 type WeekData = { start: string; days: string[]; entries: WeekEntry[] };
@@ -115,6 +123,9 @@ type MonthEntry = {
   rewardDays: number;
   activeDays: number;
   bestDay: number;
+  // ส่วนที่ admin ส่ง (+) หรือหัก (-) ย้อนหลัง และจำนวนวันที่มีรายการ
+  grantPoints: number;
+  grantDays: number;
   org?: OrgInfo;
 };
 type MonthData = {
@@ -149,6 +160,9 @@ type Scope = "month" | "all";
 /* ---------------- ฟังก์ชันช่วย ---------------- */
 
 const fmtNum = (n: number) => n.toLocaleString("en-US");
+// +50 / −50 / 0
+const fmtSigned = (n: number) =>
+  n > 0 ? `+${fmtNum(n)}` : n < 0 ? `−${fmtNum(-n)}` : "0";
 const DAY = 864e5;
 const TZ = 7 * 3600e3;
 const todayYmd = () => new Date(Date.now() + TZ).toISOString().slice(0, 10);
@@ -971,14 +985,19 @@ export default function AdminPage() {
   // สถิติในการ์ดนับเฉพาะคนที่ตรงตัวกรองสังกัด (ไม่กรองด้วยช่องค้นหา)
   const sum = <T extends object>(rows: T[], f: (r: T) => number) =>
     rows.reduce((a, r) => a + f(r), 0);
+  // คนที่โดดจริง (คนที่มีแต่ point จาก admin ไม่นับ)
+  const dayJumpers = dayScoped.filter((e) => e.total > 0).length;
+  const weekJumpers = weekScoped.filter((e) => e.total > 0).length;
   const dayTotal = sum(dayScoped, (e) => e.total);
+  const dayGrant = sum(dayScoped, (e) => e.grantPoints);
   const dayReached =
     filterActive && hasOrg
       ? dayScoped.filter((e) => e.goalRank !== null).length
       : (day?.reachedCount ?? 0);
+  // นับเฉพาะคนที่ได้ตามโควตา 100 คนแรก ไม่รวมที่ admin ส่งให้
   const dayAwarded =
     filterActive && hasOrg
-      ? dayScoped.filter((e) => e.points > 0).length
+      ? dayScoped.filter((e) => e.basePoints > 0).length
       : (day?.awardedCount ?? 0);
   const weekPoints = sum(weekScoped, (e) => e.points);
   const weekTotal = sum(weekScoped, (e) => e.total);
@@ -1085,7 +1104,7 @@ export default function AdminPage() {
     } else if (view === "day") {
       downloadCsv(
         `pose-jump-day-${periodTag}`,
-        ["#", "ชื่อ", "username", "รหัสพนักงาน", ...oh, "โดด (ครั้ง)", "รอบ", "ลำดับถึงเป้า", "point"],
+        ["#", "ชื่อ", "username", "รหัสพนักงาน", ...oh, "โดด (ครั้ง)", "รอบ", "ลำดับถึงเป้า", "point", "point จาก admin"],
         dayRows.map((e) => [
           e.rank,
           e.name,
@@ -1096,12 +1115,13 @@ export default function AdminPage() {
           e.rounds,
           e.goalRank ?? "",
           e.points,
+          e.grantPoints,
         ])
       );
     } else if (view === "week") {
       downloadCsv(
         `pose-jump-week-${periodTag}`,
-        ["#", "ชื่อ", "username", "รหัสพนักงาน", ...oh, ...(week?.days ?? []), "โดดรวม", "point รวม", "วันที่ได้ point"],
+        ["#", "ชื่อ", "username", "รหัสพนักงาน", ...oh, ...(week?.days ?? []), "โดดรวม", "point รวม", "วันที่ได้ point", "point จาก admin"],
         weekRows.map((e) => [
           e.rank,
           e.name,
@@ -1112,12 +1132,13 @@ export default function AdminPage() {
           e.total,
           e.points,
           e.rewardDays,
+          e.grantPoints,
         ])
       );
     } else {
       downloadCsv(
         `pose-jump-month-${periodTag}`,
-        ["#", "ชื่อ", "username", "รหัสพนักงาน", ...oh, "วันที่โดด", "วันที่ได้ point", "รอบ", "วันที่ดีที่สุด", "โดดรวม", "point รวม"],
+        ["#", "ชื่อ", "username", "รหัสพนักงาน", ...oh, "วันที่โดด", "วันที่ได้ point", "รอบ", "วันที่ดีที่สุด", "โดดรวม", "point รวม", "point จาก admin", "วันที่ admin ส่ง/หัก"],
         monthRows.map((e) => [
           e.rank,
           e.name,
@@ -1130,6 +1151,8 @@ export default function AdminPage() {
           e.bestDay,
           e.total,
           e.points,
+          e.grantPoints,
+          e.grantDays,
         ])
       );
     }
@@ -1454,7 +1477,7 @@ export default function AdminPage() {
                 dark
                 icon={ICONS.users}
                 label="คนที่โดด"
-                value={fmtNum(dayScoped.length)}
+                value={fmtNum(dayJumpers)}
                 sub="คนลงสนามวันนี้"
               />
               <StatCard
@@ -1473,7 +1496,9 @@ export default function AdminPage() {
                 icon={ICONS.star}
                 label={`ได้ ${fmtNum(day.reward)} point`}
                 value={`${dayAwarded}/${day.quota}`}
-                sub={`โควตา ${fmtNum(day.quota)} คนแรก`}
+                sub={`โควตา ${fmtNum(day.quota)} คนแรก${
+                  dayGrant !== 0 ? ` · admin ส่ง/หัก ${fmtSigned(dayGrant)}` : ""
+                }`}
               />
             </div>
 
@@ -1625,17 +1650,29 @@ export default function AdminPage() {
                             <td className="px-4 py-3">
                               <GoalTag
                                 goalRank={e.goalRank}
-                                points={e.points}
+                                points={e.basePoints}
                                 quota={day.quota}
                               />
                             </td>
                             <td className="px-4 py-3 text-right">
-                              {e.points > 0 ? (
-                                <span className="text-[16px] font-semibold tabular-nums text-[#3F5E1F]">
-                                  +{fmtNum(e.points)}
+                              {e.points !== 0 ? (
+                                <span
+                                  className={`text-[16px] font-semibold tabular-nums ${
+                                    e.points > 0
+                                      ? "text-[#3F5E1F]"
+                                      : "text-[#D92D20]"
+                                  }`}
+                                >
+                                  {fmtSigned(e.points)}
                                 </span>
                               ) : (
                                 <span className="text-[#A9B79A]">–</span>
+                              )}
+                              {e.grantPoints !== 0 && (
+                                <div className="mt-0.5 whitespace-nowrap text-[11px] font-semibold text-[#B54708]">
+                                  admin {e.grantPoints > 0 ? "ส่ง" : "หัก"}{" "}
+                                  {fmtNum(Math.abs(e.grantPoints))}
+                                </div>
                               )}
                             </td>
                           </tr>
@@ -1648,7 +1685,7 @@ export default function AdminPage() {
             </section>
             <p className="mt-3 px-1 text-[12px] text-[#6B7A6E]">
               เรียงตามยอดโดดรวมของวัน ลำดับถึงเป้า = ลำดับเวลาที่ยอดสะสมของวันนั้นถึงเป้ารายวันของคนนั้น
-              ตัดวันที่เที่ยงคืนเวลาไทย · กดที่แถวเพื่อดูผลและภาพยืนยันของคนนั้น
+              ตัดวันที่เที่ยงคืนเวลาไทย · point รวมที่ admin ส่ง/หักย้อนหลังแล้ว (ตัวเลขสีส้มใต้ point) · กดที่แถวเพื่อดูผลและภาพยืนยันของคนนั้น
             </p>
           </>
         )}
@@ -1661,7 +1698,7 @@ export default function AdminPage() {
                 dark
                 icon={ICONS.users}
                 label="คนที่โดด"
-                value={fmtNum(weekScoped.length)}
+                value={fmtNum(weekJumpers)}
                 sub="คนในสัปดาห์นี้"
               />
               <StatCard
@@ -1725,33 +1762,56 @@ export default function AdminPage() {
                                   {e.employeeId && `รหัส ${e.employeeId} · `}
                                   ได้ point {e.rewardDays} วัน
                                 </div>
+                                {e.grantPoints !== 0 && (
+                                  <div className="truncate text-[12px] font-semibold text-[#B54708]">
+                                    admin {e.grantPoints > 0 ? "ส่ง" : "หัก"}{" "}
+                                    {fmtNum(Math.abs(e.grantPoints))} point
+                                    ย้อนหลัง (รวมใน point แล้ว)
+                                  </div>
+                                )}
                                 <OrgLine org={e.org} />
                               </div>
                             </div>
                           </td>
-                          {e.perDay.map((p, i) => (
-                            <td
-                              key={i}
-                              className="hidden px-1 py-3 text-center md:table-cell"
-                            >
-                              <span
-                                className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-[12px] tabular-nums ${
-                                  p > 0
-                                    ? "bg-[#3F5E1F] font-semibold text-[#C9F25B]"
-                                    : "bg-[#EEF2E4] text-[#A9B79A]"
-                                }`}
+                          {e.perDay.map((p, i) => {
+                            const g = e.perDayGrant?.[i] ?? 0;
+                            return (
+                              <td
+                                key={i}
+                                className="hidden px-1 py-3 text-center md:table-cell"
                               >
-                                {p > 0 ? `+${p}` : "–"}
-                              </span>
-                            </td>
-                          ))}
+                                <span
+                                  title={
+                                    g !== 0
+                                      ? `admin ${g > 0 ? "ส่ง" : "หัก"} ${fmtNum(
+                                          Math.abs(g)
+                                        )} point ย้อนหลัง`
+                                      : undefined
+                                  }
+                                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full text-[12px] tabular-nums ${
+                                    p > 0
+                                      ? "bg-[#3F5E1F] font-semibold text-[#C9F25B]"
+                                      : p < 0
+                                        ? "bg-[#FDE8E6] font-semibold text-[#D92D20]"
+                                        : "bg-[#EEF2E4] text-[#A9B79A]"
+                                  } ${g !== 0 ? "ring-2 ring-[#F79009]" : ""}`}
+                                >
+                                  {p > 0 ? `+${p}` : p < 0 ? `−${-p}` : "–"}
+                                </span>
+                              </td>
+                            );
+                          })}
                           <td className="px-4 py-3 text-right text-[15px] tabular-nums text-[#6B7A6E]">
                             {fmtNum(e.total)}
                           </td>
                           <td className="px-4 py-3 text-right">
                             <span
                               className={`text-[22px] font-semibold tabular-nums ${
-                                e.points > 0 ? "text-[#3F5E1F]" : "text-[#A9B79A]"
+                                e.points > 0
+                                  ? "text-[#3F5E1F]"
+                                  : e.points < 0
+                                    ? "text-[#D92D20]"
+                                    : "text-[#A9B79A]"
                               }`}
                             >
                               {fmtNum(e.points)}
@@ -1769,6 +1829,7 @@ export default function AdminPage() {
                 ? "เรียงตามยอดโดดรวมของสัปดาห์ ถ้าเท่ากันเรียงตาม point"
                 : "เรียงตาม point รวมของสัปดาห์ ถ้าเท่ากันเรียงตามยอดโดดรวม"}{" "}
               point คำนวณจากกติกา {POINT_QUOTA} คนแรกที่ถึงเป้ารายวัน ได้ {POINT_REWARD} point
+              รวม point ที่ admin ส่ง/หักย้อนหลังแล้ว · วงกลมขอบส้ม = วันที่ admin ส่ง/หัก point ย้อนหลัง
             </p>
           </>
         )}
@@ -1919,11 +1980,22 @@ export default function AdminPage() {
                               className={`font-semibold tabular-nums ${
                                 sort === "total" ? "text-[15px]" : "text-[22px]"
                               } ${
-                                e.points > 0 ? "text-[#3F5E1F]" : "text-[#A9B79A]"
+                                e.points > 0
+                                  ? "text-[#3F5E1F]"
+                                  : e.points < 0
+                                    ? "text-[#D92D20]"
+                                    : "text-[#A9B79A]"
                               }`}
                             >
                               {fmtNum(e.points)}
                             </span>
+                            {e.grantPoints !== 0 && (
+                              <div className="mt-0.5 whitespace-nowrap text-[11px] font-semibold text-[#B54708]">
+                                admin {e.grantPoints > 0 ? "ส่ง" : "หัก"}{" "}
+                                {fmtNum(Math.abs(e.grantPoints))} ·{" "}
+                                {fmtNum(e.grantDays)} วัน
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -1938,7 +2010,8 @@ export default function AdminPage() {
                 : "เรียงตาม point รวม ถ้าเท่ากันเรียงตามยอดโดดรวม"}{" "}
               วันที่ดีที่สุด = ยอดโดดสูงสุดในหนึ่งวัน ·{" "}
               {isAll ? "นับตั้งแต่รอบกระโดดแรกของระบบ " : "นับทั้งเดือน "}
-              ตัดวันที่เที่ยงคืนเวลาไทย · point จากกติกา {POINT_QUOTA} คนแรกที่ถึงเป้ารายวัน ได้ {POINT_REWARD} point ·
+              ตัดวันที่เที่ยงคืนเวลาไทย · point จากกติกา {POINT_QUOTA} คนแรกที่ถึงเป้ารายวัน ได้ {POINT_REWARD} point
+              รวม point ที่ admin ส่ง/หักย้อนหลังแล้ว (ตัวเลขสีส้มใต้ point) ·
               กดที่แถวเพื่อดูสังกัดและวันที่ถึงเป้าของคนนั้น แล้วกดวันในปฏิทินเพื่อแก้ไขผลและรูปของวันนั้น
               {isAll ? " (แสดงเดือนปัจจุบัน)" : ""}
             </p>
