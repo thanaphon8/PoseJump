@@ -5,6 +5,7 @@ import { isAdminSession } from "@/lib/admin-auth";
 import {
   DAY_MS,
   POINT_REWARD,
+  RULE_POINTS_FROM,
   avatarOf,
   computeDay,
   computeDayBanned,
@@ -77,6 +78,21 @@ const findUser = (db: Awaited<ReturnType<typeof getDb>>, userId: string) =>
   db.collection("users").findOne({
     _id: (ObjectId.isValid(userId) ? new ObjectId(userId) : userId) as ObjectId,
   });
+
+// point ตามกติกาของวันนั้น (ไม่รวมที่ admin ส่ง/หัก)
+// วันที่อยู่ใน RULE_POINTS_FROM ไม่ใช้ award ที่ระบบบันทึกตอนถึงเป้า (ใช้เฉพาะที่ admin ตั้งเอง)
+// เพราะ live.points คิดตามเวลาเริ่มนับ point ของวันนั้นไว้แล้ว
+const dayBaseOf = (
+  live: { points: number } | undefined,
+  hit: Record<string, unknown> | null,
+  date: string
+) => {
+  if (!live) return 0;
+  if (date in RULE_POINTS_FROM && hit?.adminEdited !== true) {
+    return live.points;
+  }
+  return typeof hit?.award === "number" ? hit.award : live.points;
+};
 
 async function uploadToDrive(
   file: File,
@@ -179,8 +195,7 @@ export async function GET(req: Request) {
     const hit = await db
       .collection("goal_hits")
       .findOne({ userId: { $in: idVariants(userId) }, day: date });
-    const hitAward = hit && typeof hit.award === "number" ? hit.award : null;
-    const points = live ? (hitAward ?? live.points) : 0;
+    const points = dayBaseOf(live, hit, date);
 
     // point ที่ admin ส่ง (+) / หัก (-) ย้อนหลังให้วันนั้น
     const grantSum =
@@ -486,8 +501,7 @@ export async function DELETE(req: Request) {
     const hit = await db
       .collection("goal_hits")
       .findOne({ userId: { $in: idVariants(userId) }, day: date });
-    const hitAward = hit && typeof hit.award === "number" ? hit.award : null;
-    const base = live ? (hitAward ?? live.points) : 0;
+    const base = dayBaseOf(live, hit, date);
     const grantNet =
       (await grantsByDay(db, date, date)).get(date)?.get(uidStr)?.amount ?? 0;
     const dayNet = base + grantNet;

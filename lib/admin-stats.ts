@@ -36,6 +36,15 @@ const TZ_MS = 7 * 3600e3;
 // แจก point ถึงวันเกมสุดท้ายที่ goal.ts กำหนด (POINTS_LAST_DAY) หลังจากนั้นไม่แจก
 export const POINT_QUOTA = 100;
 export const POINT_REWARD = 50;
+// วันที่หน้า admin นับ point ตามกติกา 100 คนแรกเฉพาะคนที่ถึงเป้า "ตั้งแต่เวลานี้เป็นต้นไป" (epoch ms)
+// คนที่ถึงเป้าก่อนเวลานี้ยังเก็บยอดโดดและลำดับถึงเป้าไว้ แต่ไม่แสดง +50 (admin ส่งย้อนหลังให้เอง)
+// ลำดับสำหรับโควตา 100 คนนับเฉพาะคนที่ถึงเป้าตั้งแต่เวลานี้
+// Infinity = ทั้งวันไม่นับ point ตามกติกา
+// ถ้า admin แก้ไขวันนั้นเองจากหน้าแก้ไข (goal_hits.adminEdited) ใช้ค่าที่ admin ตั้ง
+export const RULE_POINTS_FROM: Readonly<Record<string, number>> = {
+  "2026-12-15": Infinity,
+  "2026-12-16": Date.parse("2026-12-16T11:20:00+07:00"),
+};
 // เป้ารายวันเปลี่ยนตามสัปดาห์ ดู app/components/goal.ts (goalOfDate)
 // DAILY_GOAL คงไว้เป็นค่าเริ่มต้นเพื่อไม่ให้ไฟล์อื่นที่ import อยู่พัง
 export const DAILY_GOAL = DEFAULT_DAILY_GOAL;
@@ -231,9 +240,12 @@ function buildDay(
   if (rows.length === 0) return [];
 
   // เป้าของวันนี้ (ทุกแถวใน rows อยู่วันไทยเดียวกัน)
-  const goal = goalOfDate(ymdOf(Number(rows[0].ts)));
+  const dayYmd = ymdOf(Number(rows[0].ts));
+  const goal = goalOfDate(dayYmd);
   // วันนี้ยังแจก point หรือไม่ (ใช้วันเกม ให้ตรงกับเซิร์ฟเวอร์ที่ให้ point)
   const pointsOn = pointsEnabledOfDate(gameDayKey(Number(rows[0].ts)));
+  // เวลาเริ่มนับ point ตามกติกาของวันนี้ (ดู RULE_POINTS_FROM) ไม่ตั้ง = นับทั้งวัน
+  const ruleFrom = RULE_POINTS_FROM[dayYmd] ?? 0;
 
   const acc = new Map<
     string,
@@ -255,13 +267,20 @@ function buildDay(
     .sort((a, b) => (a[1].goalAt as number) - (b[1].goalAt as number))
     .map(([k]) => k);
   const rankOf = new Map(order.map((k, i) => [k, i + 1]));
+  // ลำดับสำหรับโควตา point: นับเฉพาะคนที่ถึงเป้าตั้งแต่เวลาเริ่มนับ point
+  const quotaRankOf = new Map(
+    order
+      .filter((k) => (acc.get(k)?.goalAt as number) >= ruleFrom)
+      .map((k, i) => [k, i + 1])
+  );
 
   return [...acc.entries()]
     .map(([k, a]) => {
       const u = userMap.get(k);
       const goalRank = rankOf.get(k) ?? null;
+      const quotaRank = quotaRankOf.get(k);
       const rule =
-        pointsOn && goalRank !== null && goalRank <= POINT_QUOTA
+        pointsOn && quotaRank !== undefined && quotaRank <= POINT_QUOTA
           ? POINT_REWARD
           : 0;
       const set = awards?.get(k);
