@@ -11,6 +11,7 @@ import {
 import { getCompany, getDepartment } from "../app/components/departments";
 import {
   DEFAULT_DAILY_GOAL,
+  RESET_MS,
   gameDayKey,
   goalOfDate,
   pointsEnabledOfDate,
@@ -41,6 +42,7 @@ export const POINT_REWARD = 50;
 // ลำดับสำหรับโควตา 100 คนนับเฉพาะคนที่ถึงเป้าตั้งแต่เวลานี้
 // Infinity = ทั้งวันไม่นับ point ตามกติกา
 // ถ้า admin แก้ไขวันนั้นเองจากหน้าแก้ไข (goal_hits.adminEdited) ใช้ค่าที่ admin ตั้ง
+// key = วันเกม (เริ่ม 06:00 น. ไทย) เหมือนฝั่งผู้ใช้
 export const RULE_POINTS_FROM: Readonly<Record<string, number>> = {
   "2026-12-15": Infinity,
   "2026-12-16": Date.parse("2026-12-16T11:20:00+07:00"),
@@ -49,19 +51,21 @@ export const RULE_POINTS_FROM: Readonly<Record<string, number>> = {
 // DAILY_GOAL คงไว้เป็นค่าเริ่มต้นเพื่อไม่ให้ไฟล์อื่นที่ import อยู่พัง
 export const DAILY_GOAL = DEFAULT_DAILY_GOAL;
 
-export const ymdOf = (t: number) =>
-  new Date(t + TZ_MS).toISOString().slice(0, 10);
+// "วัน" ทั้งหมดในหน้า admin = วันเกมเหมือนฝั่งผู้ใช้ (06:00 น. ถึง 05:59 น. ของวันถัดไป เวลาไทย)
+// ymdOf(t) = วันเกมที่เวลา t เช่น 17 ธ.ค. 05:59 น. ยังเป็นวันเกมของ 16 ธ.ค.
+export const ymdOf = (t: number) => gameDayKey(t);
 
-// เที่ยงคืนเวลาไทยของวัน YYYY-MM-DD เป็น epoch ms
+// เวลาเริ่มวันเกม (06:00 น. เวลาไทย) ของวัน YYYY-MM-DD เป็น epoch ms
 export const dayStartOf = (ymd: string) => {
   const [y, m, d] = ymd.split("-").map(Number);
-  return Date.UTC(y, m - 1, d) - TZ_MS;
+  return Date.UTC(y, m - 1, d) - TZ_MS + RESET_MS;
 };
 
-// วันจันทร์ของสัปดาห์ที่มีวันนั้น (เวลาไทย)
+// เวลาเริ่มวันเกมของวันจันทร์ในสัปดาห์ที่มีวันนั้น (เวลาไทย)
 export const mondayOf = (ymd: string) => {
   const s = dayStartOf(ymd);
-  const dow = new Date(s + TZ_MS).getUTCDay(); // 0 = อาทิตย์
+  // s + TZ_MS - RESET_MS = เที่ยงคืน UTC ของวันที่นั้น
+  const dow = new Date(s + TZ_MS - RESET_MS).getUTCDay(); // 0 = อาทิตย์
   return s - ((dow + 6) % 7) * DAY_MS;
 };
 
@@ -74,7 +78,7 @@ export const validYmd = (v: unknown): v is string =>
 export const validMonth = (v: unknown): v is string =>
   typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
 
-// เที่ยงคืนเวลาไทยของวันที่ 1 ของเดือน YYYY-MM และของเดือนถัดไป
+// เวลาเริ่มวันเกมของวันที่ 1 ของเดือน YYYY-MM และของเดือนถัดไป (06:00 น. ไทย)
 export const monthRange = (month: string) => {
   const [y, m] = month.split("-").map(Number);
   const ny = m === 12 ? y + 1 : y;
@@ -229,7 +233,7 @@ async function adminAwardsByDay(
   return out;
 }
 
-// รอบกระโดดของหนึ่งวัน (เรียงเวลาแล้ว) -> ผลของทุกคน เรียงตามยอดรวมมากไปน้อย
+// รอบกระโดดของหนึ่งวันเกม (เรียงเวลาแล้ว) -> ผลของทุกคน เรียงตามยอดรวมมากไปน้อย
 // goalRank = ลำดับเวลาที่ยอดสะสมของวันนั้นถึงเป้า (1 = ถึงก่อน)
 // awards = point ที่ admin ตั้งเองของวันนั้น (userId -> award) ถ้ามีใช้แทนกติกา 100 คนแรก
 function buildDay(
@@ -239,7 +243,7 @@ function buildDay(
 ): DayEntry[] {
   if (rows.length === 0) return [];
 
-  // เป้าของวันนี้ (ทุกแถวใน rows อยู่วันไทยเดียวกัน)
+  // เป้าของวันนี้ (ทุกแถวใน rows อยู่วันเกมเดียวกัน)
   const dayYmd = ymdOf(Number(rows[0].ts));
   const goal = goalOfDate(dayYmd);
   // วันนี้ยังแจก point หรือไม่ (ใช้วันเกม ให้ตรงกับเซิร์ฟเวอร์ที่ให้ point)
@@ -422,7 +426,8 @@ export async function withOrg<T extends { userId: string }>(
   });
 }
 
-// ผลของทุกคนในหนึ่งวัน
+// ผลของทุกคนในหนึ่งวันเกม
+// start ต้องเป็นเวลาเริ่มวันเกม (06:00 น. ไทย) ใช้ dayStartOf(ymd)
 // ผู้เล่นที่ถูกแบนในวันนั้นถูกตัดออกก่อนคำนวณ เหมือนไม่ได้เล่น
 // ลำดับถึงเป้าและ point ของคนที่เหลือจึงเลื่อนขึ้นเอง (คนที่ 101 ขึ้นมาแทน)
 // opts.grants = true: รวม point ที่ admin ส่ง/หักย้อนหลังของวันนั้นเข้า points ด้วย
@@ -511,8 +516,8 @@ export async function computeDayBanned(
   return out.sort((a, b) => b.ban.bannedAt - a.ban.bannedAt);
 }
 
-// ผลหลายวันในครั้งเดียว (ดึงฐานข้อมูลรอบเดียว) start ต้องเป็นเที่ยงคืนเวลาไทย
-// คืนอาร์เรย์ยาว (end - start) / 1 วัน แต่ละช่อง = ผลของวันนั้น
+// ผลหลายวันในครั้งเดียว (ดึงฐานข้อมูลรอบเดียว) start ต้องเป็นเวลาเริ่มวันเกม (06:00 น. ไทย)
+// คืนอาร์เรย์ยาว (end - start) / 1 วัน แต่ละช่อง = ผลของวันเกมนั้น
 // วันที่ผู้เล่นถูกแบนถูกตัดออก (ยอดโดด ลำดับ point) เหมือนไม่ได้เล่นวันนั้น
 // opts.grants = true: รวม point ที่ admin ส่ง/หักย้อนหลังของแต่ละวันเข้า points ด้วย
 export async function computeRange(

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { gameDayKey } from "./goal";
 
 // วางข้างไฟล์หน้าแอดมิน (app/admin/UserDayModal.tsx)
 // หน้าต่างแสดงผลของผู้เล่นหนึ่งคนในหนึ่งวัน: ยอดโดดรวม และภาพยืนยัน 2 ภาพ
@@ -78,9 +79,8 @@ const fmtDateTime = (t: number) =>
     timeZone: "Asia/Bangkok",
   });
 
-// วันนี้เวลาไทย (แบนได้เฉพาะวันนี้)
-const todayYmdTh = () =>
-  new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+// วันเกมปัจจุบัน (รีเซ็ต 06:00 น. เวลาไทย) แบนได้เฉพาะวันนี้ ตรงกับ key ของแบนฝั่งเซิร์ฟเวอร์
+const todayYmdTh = () => gameDayKey(Date.now());
 
 const fmtLong = (ymd: string) =>
   new Date(`${ymd}T00:00:00Z`).toLocaleDateString("th-TH", {

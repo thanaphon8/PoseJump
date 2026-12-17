@@ -9,6 +9,7 @@ import { DeptBoardView } from "../components/DepartmentRank";
 import type { DeptEntry } from "../components/DepartmentRank";
 import { buildGroups, filterGroupByQuery } from "../components/adminGroups";
 import WeekCalendar from "../components/WeekCalendar";
+import { gameDayKey } from "../components/goal";
 
 const APP_NAME = "Daily Jump Challenge – ท้าให้กระโดด ลุ้นให้ได้แต้ม";
 // ชื่อสั้นสำหรับแสดงใน UI (แถบข้าง / หัวหน้าจอมือถือ) กันล้นและทับปุ่มอื่น
@@ -164,8 +165,9 @@ const fmtNum = (n: number) => n.toLocaleString("en-US");
 const fmtSigned = (n: number) =>
   n > 0 ? `+${fmtNum(n)}` : n < 0 ? `−${fmtNum(-n)}` : "0";
 const DAY = 864e5;
-const TZ = 7 * 3600e3;
-const todayYmd = () => new Date(Date.now() + TZ).toISOString().slice(0, 10);
+// "วันนี้" = วันเกมปัจจุบัน (รีเซ็ต 06:00 น. เวลาไทย) เหมือนฝั่งผู้ใช้
+// ก่อน 06:00 น. ยังเป็นวันเกมของเมื่อวาน
+const todayYmd = () => gameDayKey(Date.now());
 const shiftYmd = (ymd: string, days: number) =>
   new Date(Date.parse(`${ymd}T00:00:00Z`) + days * DAY)
     .toISOString()
@@ -656,7 +658,7 @@ function OrgLine({ org }: { org?: OrgInfo }) {
 export default function AdminPage() {
   const [view, setView] = useState<View>("day");
   const [date, setDate] = useState("");
-  // วันนี้ตามเวลาไทย ตั้งค่าหลัง mount เท่านั้น ห้ามอ่านเวลาตอน render
+  // วันเกมปัจจุบัน (รีเซ็ต 06:00 น. เวลาไทย) ตั้งค่าหลัง mount เท่านั้น ห้ามอ่านเวลาตอน render
   const [today, setToday] = useState("");
   const [q, setQ] = useState("");
   const [onlyAwarded, setOnlyAwarded] = useState(false);
@@ -1182,11 +1184,11 @@ export default function AdminPage() {
   const subtitle =
     view === "day"
       ? date
-        ? fmtLong(date)
+        ? `${fmtLong(date)} · 06:00 – 05:59 น. ของวันถัดไป`
         : ""
       : view === "week"
         ? week
-          ? `${fmtShort(week.days[0])} – ${fmtShort(week.days[6])} · จันทร์ถึงอาทิตย์ เวลาไทย`
+          ? `${fmtShort(week.days[0])} – ${fmtShort(week.days[6])} · จันทร์ถึงอาทิตย์ ตัดวัน 06:00 น. เวลาไทย`
           : ""
         : isAll
           ? month && month.dayCount > 0
@@ -1685,7 +1687,7 @@ export default function AdminPage() {
             </section>
             <p className="mt-3 px-1 text-[12px] text-[#6B7A6E]">
               เรียงตามยอดโดดรวมของวัน ลำดับถึงเป้า = ลำดับเวลาที่ยอดสะสมของวันนั้นถึงเป้ารายวันของคนนั้น
-              ตัดวันที่เที่ยงคืนเวลาไทย · point รวมที่ admin ส่ง/หักย้อนหลังแล้ว (ตัวเลขสีส้มใต้ point) · กดที่แถวเพื่อดูผลและภาพยืนยันของคนนั้น
+              ตัดวัน/รีเซ็ตอันดับ 06:00 น. เวลาไทย เหมือนหน้าอันดับของผู้ใช้ · point รวมที่ admin ส่ง/หักย้อนหลังแล้ว (ตัวเลขสีส้มใต้ point) · กดที่แถวเพื่อดูผลและภาพยืนยันของคนนั้น
             </p>
           </>
         )}
@@ -1829,7 +1831,7 @@ export default function AdminPage() {
                 ? "เรียงตามยอดโดดรวมของสัปดาห์ ถ้าเท่ากันเรียงตาม point"
                 : "เรียงตาม point รวมของสัปดาห์ ถ้าเท่ากันเรียงตามยอดโดดรวม"}{" "}
               point คำนวณจากกติกา {POINT_QUOTA} คนแรกที่ถึงเป้ารายวัน ได้ {POINT_REWARD} point
-              รวม point ที่ admin ส่ง/หักย้อนหลังแล้ว · วงกลมขอบส้ม = วันที่ admin ส่ง/หัก point ย้อนหลัง
+              รวม point ที่ admin ส่ง/หักย้อนหลังแล้ว · แต่ละวันตัดที่ 06:00 น. เวลาไทย · วงกลมขอบส้ม = วันที่ admin ส่ง/หัก point ย้อนหลัง
             </p>
           </>
         )}
@@ -2010,7 +2012,7 @@ export default function AdminPage() {
                 : "เรียงตาม point รวม ถ้าเท่ากันเรียงตามยอดโดดรวม"}{" "}
               วันที่ดีที่สุด = ยอดโดดสูงสุดในหนึ่งวัน ·{" "}
               {isAll ? "นับตั้งแต่รอบกระโดดแรกของระบบ " : "นับทั้งเดือน "}
-              ตัดวันที่เที่ยงคืนเวลาไทย · point จากกติกา {POINT_QUOTA} คนแรกที่ถึงเป้ารายวัน ได้ {POINT_REWARD} point
+              ตัดวันที่ 06:00 น. เวลาไทย · point จากกติกา {POINT_QUOTA} คนแรกที่ถึงเป้ารายวัน ได้ {POINT_REWARD} point
               รวม point ที่ admin ส่ง/หักย้อนหลังแล้ว (ตัวเลขสีส้มใต้ point) ·
               กดที่แถวเพื่อดูสังกัดและวันที่ถึงเป้าของคนนั้น แล้วกดวันในปฏิทินเพื่อแก้ไขผลและรูปของวันนั้น
               {isAll ? " (แสดงเดือนปัจจุบัน)" : ""}

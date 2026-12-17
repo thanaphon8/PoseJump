@@ -2,12 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { gameDayKey } from "./goal";
 
 // วางข้าง UserDayModal.tsx (app/components/UserMonthModal.tsx)
 // หน้าต่างแสดงผลรายเดือนของผู้เล่นหนึ่งคน: สังกัด + ปฏิทินวันที่ถึงเป้า
 // ข้อมูลมาจาก GET /api/admin/user-month?userId=...&month=YYYY-MM
 // กดวันไหนก็ได้ที่ไม่ใช่วันอนาคต (รวมวันที่ไม่ได้โดด) เพื่อเปิด UserDayModal แก้ไขผล/รูปของวันนั้น
 // วันที่ admin ส่ง/หัก point ย้อนหลังมีจุดสีส้มที่ปฏิทิน และมีรายการสรุปพร้อมเวลาที่กด
+// "วัน" ในปฏิทิน = วันเกม (06:00 น. ถึง 05:59 น. ของวันถัดไป เวลาไทย)
 
 type OrgInfo = {
   company: string | null;
@@ -88,12 +90,10 @@ const fmtDateTime = (t: number) =>
     minute: "2-digit",
     timeZone: "Asia/Bangkok",
   });
-// เดือนปัจจุบันตามเวลาไทย (YYYY-MM) และเลื่อนเดือนทีละ n
-const nowMonth = () =>
-  new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 7);
-// วันนี้ตามเวลาไทย (YYYY-MM-DD)
-const nowYmd = () =>
-  new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+// วันเกมปัจจุบัน (YYYY-MM-DD) รีเซ็ต 06:00 น. เวลาไทย ก่อน 06:00 น. ยังเป็นวันเกมของเมื่อวาน
+const nowYmd = () => gameDayKey(Date.now());
+// เดือนของวันเกมปัจจุบัน (YYYY-MM)
+const nowMonth = () => nowYmd().slice(0, 7);
 const shiftYm = (ym: string, n: number) => {
   const [y, m] = ym.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
@@ -419,7 +419,7 @@ export default function UserMonthModal({
                   วันที่ถึงเป้าใน{fmtMonth(month)}
                 </h3>
                 <p className="mt-0.5 text-[12px] text-[#6B7A6E]">
-                  กดที่วันเพื่อดูผล แก้ไขจำนวนครั้ง และอัปโหลดรูปของวันนั้น
+                  กดที่วันเพื่อดูผล แก้ไขจำนวนครั้ง และอัปโหลดรูปของวันนั้น · แต่ละวันตัดที่ 06:00 น.
                 </p>
                 <div className="mt-3 grid grid-cols-7 gap-1.5 text-center">
                   {DAY_NAMES.map((n) => (
